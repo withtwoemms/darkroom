@@ -154,3 +154,60 @@ class TestWitnessCitations:
         assert "log" in producible_kinds(
             {"step": [{"kind": "http", "expect": {"status": 200}}]}
         )
+
+
+DRIVE_GEOMETRY_ON_HTTP = """
+scenario = "expiry"
+
+[[step]]
+name = "transition"
+kind = "assert"
+that = "{a} == {a}"
+
+[[step]]
+name = "read_page"
+kind = "http"
+url = "{base_url}/x"
+expect = { status = 200, no_overlap = "td" }
+"""
+
+DRIVE_GEOMETRY_ON_BROWSER = """
+scenario = "expiry"
+
+[[step]]
+name = "transition"
+kind = "goto"
+url = "{base_url}/x"
+expect = { no_overlap = ".page-header > *", no_page_overflow = true }
+"""
+
+
+class TestGeometricExpectations:
+    """Geometry (drive-scripts 1.9) needs a live page. The engine refuses
+    it on an http or command step, which costs a run to learn; the audit
+    says so for free, before the run."""
+
+    def test_geometry_on_an_http_step_is_an_error(self, tmp_path):
+        findings = audit(*_vault(tmp_path, RUBRIC_CITES, DRIVE_GEOMETRY_ON_HTTP))
+        assert has_errors(findings)
+        finding = findings[-1]
+        assert finding.code == "geometry-off-page"
+        assert "'read_page' (http)" in finding.message
+        assert "['no_overlap']" in finding.message
+
+    def test_geometry_on_a_browser_step_is_fine(self, tmp_path):
+        findings = audit(*_vault(tmp_path, RUBRIC_CITES, DRIVE_GEOMETRY_ON_BROWSER))
+        assert findings == []
+
+    def test_an_exposure_without_a_rubric_is_still_checked(self, tmp_path):
+        # the finding is a defect in the exposure alone, so it does not
+        # wait for a sealed rubric to be reported
+        from darkroom.audit import _geometry_findings
+
+        script = {
+            "step": [
+                {"name": "run_it", "kind": "command", "expect": {"within_viewport": "#x"}}
+            ]
+        }
+        findings = _geometry_findings("unsealed", script)
+        assert len(findings) == 1 and findings[0].severity == "error"

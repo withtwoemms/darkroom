@@ -21,7 +21,9 @@ Step kinds:
     goto     navigate a real browser page (requires the ``playwright``
              extra + an installed browser); action captured as log
              evidence, ``expect`` adds title_contains / body_contains /
-             url_contains / selector_visible over the live page
+             url_contains / selector_visible over the live page, and the
+             geometric invariants (no_page_overflow / within_viewport /
+             nothing_clipped / no_overlap) over its layout
     click    click a selector on the current page
     fill     fill form fields ({selector = value} table)
     screenshot  capture the current page via the screenshot producer
@@ -36,6 +38,12 @@ The ``[browser]`` table also carries ``push`` — the Push API stub
 (``pushstub``), which lets a notifying tenant be driven without a
 product-side bridge, and publishes ``{push.endpoint}``,
 ``{push.p256dh}``, ``{push.auth}``, and ``{push.private}``.
+
+The geometric expectations are opt-in per step and browser-only: they
+assert where things are rather than what a page says, which is a fact
+the harness can measure instead of a judgment it has to buy. They are
+only as meaningful as the width they run at, so a scenario asserting
+layout declares ``[browser] viewport``.
 
 Interpolation: ``{name}`` from saved values, ``{base_url}``,
 ``{keys.<n>.public}``, and the call form ``{sign(keys.<n>, <var>)}``.
@@ -278,6 +286,14 @@ def _evaluate_expect(expect: dict, transcript: dict) -> tuple[str | None, dict]:
     """Evaluate expectations over a transcript: (failure detail or None,
     what was found for each checked key). The found table is the witness —
     an enforced check the judge cannot see is not evidence."""
+    misapplied = [key for key in GEOMETRIC_EXPECTATIONS if key in expect]
+    if misapplied:
+        # geometry needs a live page to measure; silently ignoring the key
+        # would be the vacuous pass the spec forbids, so refuse loudly
+        raise DriveError(
+            f"{sorted(misapplied)} are geometric expectations and need a live "
+            "page: give them to a browser step (goto, click, fill, screenshot)"
+        )
     response = transcript.get("response", transcript)
     status = response.get("status", transcript.get("exit_code"))
     found: dict = {}
@@ -585,6 +601,256 @@ def _settled(read, fallback=""):
         return fallback
 
 
+# --- geometric expectations (drive-scripts 1.9) ---------------------------
+#
+# What a page *says* and where anything *is* are different claims, and
+# until 1.9 an exposure could only make the first: a gate stayed green on
+# a page whose button rendered on top of its heading. Overlap is a fact,
+# legibility is a judgment -- so the facts move into the harness, which
+# already has the page open in a real browser and can measure, and the
+# judgments stay with the judge reading a screenshot.
+#
+# Measurement happens in the page (geometry needs the live layout);
+# the verdict happens here, in plain functions over boxes, so the rules
+# are testable without a browser. Every comparison carries a 1px
+# tolerance: subpixel layout rounds, and a check that fires on 0.5px is
+# noise, not a defect.
+
+GEOMETRIC_EXPECTATIONS: tuple[str, ...] = (
+    "no_page_overflow",
+    "within_viewport",
+    "nothing_clipped",
+    "no_overlap",
+)
+
+_GEOMETRY_TOLERANCE = 1.0
+
+# the page's own extent: width against the viewport, height against the
+# scrollable document -- an element below the fold is reachable by
+# scrolling, one off the side is not
+_PAGE_METRICS_JS = """() => ({
+  scroll_width: document.documentElement.scrollWidth,
+  inner_width: window.innerWidth,
+  doc_height: Math.max(document.documentElement.scrollHeight, window.innerHeight),
+})"""
+
+# every rendered element matching the selector: its border box in
+# document coordinates (left/top/right/bottom) and in viewport
+# coordinates (view_*), plus the padding box of its nearest clipping
+# ancestor. An element with no layout box (display:none, zero-sized) has
+# no geometry to assert and is left out.
+_ELEMENT_BOXES_JS = """(selector) => {
+  const clips = ['hidden', 'auto', 'scroll'];
+  const name = (el, i) => {
+    const id = el.id ? '#' + el.id : '';
+    const tag = el.tagName.toLowerCase();
+    return i === null ? tag + id : tag + id + '[' + i + ']';
+  };
+  const out = [];
+  document.querySelectorAll(selector).forEach((el, i) => {
+    if (!el.getClientRects().length) return;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return;
+    let clip = null;
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (clips.includes(s.overflowX) || clips.includes(s.overflowY)) {
+        const ar = a.getBoundingClientRect();
+        const left = ar.left + a.clientLeft;
+        const top = ar.top + a.clientTop;
+        clip = {
+          what: name(a, null),
+          left: left,
+          top: top,
+          right: left + a.clientWidth,
+          bottom: top + a.clientHeight,
+        };
+        break;
+      }
+    }
+    out.push({
+      what: name(el, i),
+      left: r.left + window.scrollX,
+      top: r.top + window.scrollY,
+      right: r.right + window.scrollX,
+      bottom: r.bottom + window.scrollY,
+      view_left: r.left,
+      view_top: r.top,
+      view_right: r.right,
+      view_bottom: r.bottom,
+      clip: clip,
+    });
+  });
+  return out;
+}"""
+
+
+def _px(value: float) -> str:
+    return f"{round(float(value), 1):g}"
+
+
+def _page_overflows(metrics: dict) -> list[str]:
+    """``scrollWidth <= innerWidth + 1``: the weakest of the four, and the
+    one that costs nothing — flex and grid shrink rather than overflow, so
+    a page can be badly broken with nothing here to see."""
+    scroll = float(metrics["scroll_width"])
+    inner = float(metrics["inner_width"])
+    if scroll <= inner + _GEOMETRY_TOLERANCE:
+        return []
+    return [
+        f"the document is {_px(scroll)}px wide in a {_px(inner)}px viewport "
+        f"({_px(scroll - inner)}px over)"
+    ]
+
+
+def _outside_viewport(boxes: list[dict], metrics: dict) -> list[str]:
+    """Every box fully inside the viewport's width and the document's
+    height. Horizontally the bound is ``innerWidth``, because nothing
+    brings an element back from off the side; vertically it is the
+    scrollable document, because scrolling reaches below the fold."""
+    tol = _GEOMETRY_TOLERANCE
+    inner = float(metrics["inner_width"])
+    height = float(metrics["doc_height"])
+    failures = []
+    for box in boxes:
+        over = []
+        if box["left"] < -tol:
+            over.append(f"{_px(-box['left'])}px past the left edge")
+        if box["right"] > inner + tol:
+            over.append(f"{_px(box['right'] - inner)}px past the right edge of {_px(inner)}px")
+        if box["top"] < -tol:
+            over.append(f"{_px(-box['top'])}px above the document")
+        if box["bottom"] > height + tol:
+            over.append(f"{_px(box['bottom'] - height)}px below the document's {_px(height)}px")
+        if over:
+            failures.append(f"{box['what']} is " + " and ".join(over))
+    return failures
+
+
+def _clipped(boxes: list[dict]) -> list[str]:
+    """Every box inside the padding box of its nearest clipping ancestor
+    (the closest ancestor whose computed ``overflow-x`` or ``overflow-y``
+    is hidden, auto, or scroll). No clipping ancestor, nothing to cut the
+    element off: the check passes."""
+    tol = _GEOMETRY_TOLERANCE
+    failures = []
+    for box in boxes:
+        clip = box.get("clip")
+        if not clip:
+            continue
+        cut = []
+        if box["view_left"] < clip["left"] - tol:
+            cut.append(f"{_px(clip['left'] - box['view_left'])}px off its left")
+        if box["view_right"] > clip["right"] + tol:
+            cut.append(f"{_px(box['view_right'] - clip['right'])}px off its right")
+        if box["view_top"] < clip["top"] - tol:
+            cut.append(f"{_px(clip['top'] - box['view_top'])}px off its top")
+        if box["view_bottom"] > clip["bottom"] + tol:
+            cut.append(f"{_px(box['view_bottom'] - clip['bottom'])}px off its bottom")
+        if cut:
+            failures.append(
+                f"{box['what']} has " + " and ".join(cut) + f" cut by {clip['what']}"
+            )
+    return failures
+
+
+def _overlapping(boxes: list[dict]) -> list[str]:
+    """No two of the matched boxes intersect by more than 1px on both
+    axes. Targeted by construction: a global form would be worthless,
+    since every child overlaps its parent by definition. The selector is
+    the author saying which things must not collide."""
+    tol = _GEOMETRY_TOLERANCE
+    failures = []
+    for index, first in enumerate(boxes):
+        for second in boxes[index + 1 :]:
+            across = min(first["right"], second["right"]) - max(first["left"], second["left"])
+            down = min(first["bottom"], second["bottom"]) - max(first["top"], second["top"])
+            if across > tol and down > tol:
+                failures.append(
+                    f"{first['what']} and {second['what']} overlap by "
+                    f"{_px(across)}x{_px(down)}px"
+                )
+    return failures
+
+
+def _geometry_selector(key: str, value) -> str:
+    if not isinstance(value, str) or not value.strip():
+        extra = (
+            " — a global form is not offered: every child overlaps its parent, "
+            "so page-wide overlap is noise. Name the things that must not "
+            'collide (no_overlap = ".page-header > *")'
+            if key == "no_overlap"
+            else ""
+        )
+        raise DriveError(f"'{key}' takes a selector, got {value!r}{extra}")
+    return value
+
+
+def _measure_geometry(page, key: str, value) -> tuple[list[str], dict]:
+    """One measurement of one invariant: (failures, witness)."""
+    if key == "no_page_overflow":
+        metrics = page.evaluate(_PAGE_METRICS_JS)
+        return _page_overflows(metrics), {
+            "scroll_width": metrics["scroll_width"],
+            "inner_width": metrics["inner_width"],
+        }
+    selector = _geometry_selector(key, value)
+    boxes = page.evaluate(_ELEMENT_BOXES_JS, selector)
+    witness: dict = {"selector": selector, "matched": len(boxes)}
+    if not boxes:
+        # a selector that matches nothing passes vacuously, and a vacuous
+        # pass is the one thing an expectation must never be
+        return [f"selector '{selector}' matched no rendered element"], witness
+    if key == "within_viewport":
+        metrics = page.evaluate(_PAGE_METRICS_JS)
+        witness["viewport_width"] = metrics["inner_width"]
+        witness["document_height"] = metrics["doc_height"]
+        return _outside_viewport(boxes, metrics), witness
+    if key == "nothing_clipped":
+        witness["with_clipping_ancestor"] = sum(1 for b in boxes if b.get("clip"))
+        return _clipped(boxes), witness
+    return _overlapping(boxes), witness
+
+
+def _settle_geometry(page, key: str, value) -> tuple[list[str], dict]:
+    """Measure until the invariant holds or the shared deadline passes.
+    Layout settles asynchronously like everything else on a page: a click
+    that reflows the header is what the expectation is waiting for."""
+    deadline = time.monotonic() + _EXPECT_WAIT_MS / 1000
+    while True:
+        try:
+            failures, witness = _measure_geometry(page, key, value)
+        except DriveError:
+            raise
+        except Exception as exc:
+            failures = [f"could not measure: {str(exc).splitlines()[0]}"]
+            witness = {}
+        if not failures or time.monotonic() >= deadline:
+            return failures, witness
+        page.wait_for_timeout(200)
+
+
+def _evaluate_geometry(expect: dict, page) -> tuple[str | None, dict]:
+    """The geometric half of a browser step's expectations: (failure detail
+    or None, what was measured). The witness carries the measurements, not
+    only the verdict — a number a judge can read beats a boolean."""
+    found: dict = {}
+    for key in GEOMETRIC_EXPECTATIONS:
+        if key not in expect:
+            continue
+        value = expect[key]
+        if key == "no_page_overflow" and not value:
+            continue  # asked for nothing; `= true` is how the check is asked for
+        failures, witness = _settle_geometry(page, key, value)
+        found[key] = {**witness, "ok": not failures}
+        if failures:
+            shown = failures[:3]
+            if len(failures) > len(shown):
+                shown.append(f"and {len(failures) - len(shown)} more")
+            return f"{key}: " + "; ".join(shown), found
+    return None, found
+
+
 def _evaluate_browser_expect(
     expect: dict, page, status: int | None
 ) -> tuple[str | None, dict]:
@@ -624,7 +890,9 @@ def _evaluate_browser_expect(
         except Exception:
             found["selector_visible"] = False
             return f"selector '{selector}' is not visible", found
-    return None, found
+    detail, geometry = _evaluate_geometry(expect, page)
+    found.update(geometry)
+    return detail, found
 
 
 def _check_browser_expect(expect: dict, page, status: int | None) -> str | None:
