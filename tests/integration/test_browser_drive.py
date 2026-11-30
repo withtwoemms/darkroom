@@ -153,9 +153,13 @@ class TestBrowserDrive:
         manifest = load_manifest(manifest_path)
         items = manifest.scenarios[0].items
         kinds = [i.kind for i in items]
-        # goto (+ its expectation witness), fill, click (+ witness), screenshot
-        assert kinds == ["log", "log", "log", "log", "log", "screenshot"]
-        shot = items[-1]
+        # goto (+ its expectation witness), fill, click (+ witness),
+        # screenshot, and the screenshot step's geometry survey — the same
+        # moment in numbers, recorded whether or not anything was asserted
+        # (drive-scripts 1.10)
+        assert kinds == ["log", "log", "log", "log", "log", "screenshot", "log"]
+        assert items[-1].step == "saved_state.geometry"
+        shot = next(i for i in items if i.kind == "screenshot")
         assert (manifest_path.parent / shot.path).stat().st_size > 0
 
     def test_record_captures_screencast(self, tenant, monkeypatch):

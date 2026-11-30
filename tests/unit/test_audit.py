@@ -199,6 +199,26 @@ class TestGeometricExpectations:
         findings = audit(*_vault(tmp_path, RUBRIC_CITES, DRIVE_GEOMETRY_ON_BROWSER))
         assert findings == []
 
+    def test_the_1_10_keys_are_caught_the_same_way(self, tmp_path):
+        from darkroom.audit import _geometry_findings
+
+        script = {
+            "step": [
+                {
+                    "name": "read_page",
+                    "kind": "http",
+                    "expect": {
+                        "min_gap": {"selector": ".page-header > *", "px": 8},
+                        "max_lines": {"selector": "time", "lines": 1},
+                    },
+                }
+            ]
+        }
+        findings = _geometry_findings("expiry", script)
+        assert len(findings) == 1
+        assert findings[0].code == "geometry-off-page"
+        assert "['max_lines', 'min_gap']" in findings[0].message
+
     def test_an_exposure_without_a_rubric_is_still_checked(self, tmp_path):
         # the finding is a defect in the exposure alone, so it does not
         # wait for a sealed rubric to be reported

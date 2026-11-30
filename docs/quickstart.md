@@ -331,8 +331,9 @@ backend's server-side audit is the graduation path.
 - **Browser steps** — drive real pages (`goto`/`click`/`fill`/
   `screenshot`), screencast whole scenarios (`record = true`), set
   phone-width viewports, assert the layout itself (`no_overlap`,
-  `nothing_clipped`, `within_viewport`, `no_page_overflow`), run
-  headless passkey ceremonies
+  `min_gap`, `max_lines`, `nothing_clipped`, `within_viewport`,
+  `no_page_overflow`) with every screenshot step recording what it
+  measured either way, run headless passkey ceremonies
   (`[browser] webauthn = true`), and drive a notifying page without a
   push service (`[browser] push`): `pip install 'darkroom-ai[playwright]'`,
   then see the UI slice in `examples/relay-service/`.

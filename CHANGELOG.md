@@ -96,6 +96,102 @@ content scrolled out of a scrolling pane reads as clipped — true to "cut
 off right now", but it means the selector should name what should be
 showing.
 
+Geometry gains the two signals those four could not give, and starts
+recording what it measures whether or not anything was asserted.
+**Drive-scripts schema 1.9 → 1.10**, additive again.
+
+`min_gap = { selector = "...", px = N }` is the assertion both crowding
+defects needed: *these must not touch*, which is a different claim from
+*these must not intersect*. It turns out to be the same **measure**
+though, with the threshold moved — which was not obvious before writing
+it down, and is the more useful way to hold the set: five primitives, not
+six. The pair rule is the whole of `min_gap`'s meaning, so it is stated
+rather than left to the implementation: **the separation of a pair is the
+larger of its two axis gaps.** Boxes side by side are separated by the gutter between them even
+though they share a band of y; stacked boxes by the gutter above and below
+even though they share a band of x; a diagonal pair by whichever gutter is
+wider. One clear channel of whitespace is what makes two boxes read as two
+things, and taking the *smaller* gap would instead demand a vertical
+gutter from everything laid out in a row — which fires on every layout
+there is. An intersecting pair has a negative separation and fails too, so
+`no_overlap` is exactly the `px = 0` case of the same measure and the two
+are one family with a threshold. There is no default for `px`: 8 rather
+than 4 is a house style this project does not have, and the number is the
+whole claim.
+
+`max_lines = { selector = "...", lines = N }` counts line boxes from
+`Range.getClientRects()` over the element's contents, grouping rects into
+lines by vertical overlap — a line holding two inline spans yields two
+rects and is still one line. Dividing height by line-height would be
+cheaper and wrong: it reads padding, borders and a tall inline image as
+text lines. An element with **no text fails** rather than passing, because
+"this value fits on one line" is a claim about nothing when the selector
+names a wrapper the text does not live in; the honest answer is the one a
+selector matching nothing already gets. For the same reason a selector
+matching a single element now fails the pairwise checks — `no_overlap`
+included, which until now passed that case vacuously.
+
+**Capture broadly, enforce narrowly.** Enforcement stays opt-in for the
+reasons above, but opt-in alone leaves no data on how often these would
+fire on pages nobody considers broken, which is exactly what the
+default-on decision is waiting on. So every `screenshot` step now records
+a **geometry survey** as ordinary log evidence (`<step>.geometry`), which
+asserts nothing and cannot fail a step: the viewport and document extent,
+what was measured, the counts the checks would report, the tightest pairs,
+how many pairs sit under each candidate gap threshold, and how many
+elements wrap. `gaps.under` is the instrument the default-on question
+needs, and it is gathered at no gate risk. The survey also hands the judge
+measurements instead of making it infer them from pixels.
+
+It is a summary, not the element tree. Dumping every box on a real page is
+hundreds of kilobytes per step of numbers no judge will read, and both
+purposes are better served by aggregates with at most five named examples.
+Bounded so it costs the same on any page: one `evaluate`, a fixed selector
+set of text-bearing and interactive elements, 200 elements, line counting
+on the first 60 of them whose text is short enough that a wrap is news.
+
+Surveying *every* browser step, which the issue asked for, was declined. A
+`goto` followed by a `click` and a `fill` surveys nearly the same page
+three more times, for data the screenshot step already carries, and
+dilutes the manifest with near-duplicate records. A screenshot step is the
+one whose purpose is *here is the page, look at it*, and the survey is that
+moment in numbers beside the pixels. `[browser] geometry = "all"` asks for
+every browser step anyway — the reflow a click caused — and `= false`
+turns surveys off.
+
+One settling rule now applies to every geometric measurement and is
+written down: wait for `document.fonts.ready` (bounded at 1s, so a font
+that never arrives cannot hang a run), then poll to the shared ~5s
+expectation deadline. A web font swap moves every text box on the page, so
+a gap or a line count read mid-swap measures a page that never existed —
+which is the likeliest explanation for the one screenshot in this history
+that showed a collision the boxes denied. It is also what makes the same
+claim repeatable at 390px and at desktop width.
+
+Negative fixtures are now half the tests for this feature, because a check
+that cries wolf on a modal gets switched off and then protects nothing. An
+intentional overlay painted over a list of cards, a badge nested on a card
+corner, a carousel whose slides are parked outside its pane, and a control
+below the fold all pass the assertions an author would actually write about
+them, at both widths. Each fixture also pins what *would* fail, since the
+difference is always the set the selector names.
+
+What this does not do. The survey is a per-page instrument and nothing
+aggregates it across runs yet, so the default-on decision still waits on
+someone reading the records. `min_gap` keeps parent/child pairs in the
+measurement, so a selector naming both a card and the badge inside it
+fails by construction — documented, not solved; the survey excludes
+contained pairs, since nobody named that set, and that asymmetry is
+written down rather than reconciled. Occlusion — content covered by
+something painted over it — is still absent, and the one case that would
+have motivated it could not be reproduced as an occlusion. A permitted
+wrap being ugly, contrast, reading order, and whether a control is big
+enough for a thumb all remain outside. And the claim underneath all of
+this — that geometry is specification a builder can converge against
+rather than a regression net — is still untested: no defect has yet been
+put in front of the loop and watched get fixed because the geometry
+failed.
+
 ## [0.24.0] - 2026-11-28
 
 ### Added

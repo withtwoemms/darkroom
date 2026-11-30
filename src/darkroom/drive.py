@@ -23,7 +23,8 @@ Step kinds:
              evidence, ``expect`` adds title_contains / body_contains /
              url_contains / selector_visible over the live page, and the
              geometric invariants (no_page_overflow / within_viewport /
-             nothing_clipped / no_overlap) over its layout
+             nothing_clipped / no_overlap / min_gap / max_lines) over
+             its layout
     click    click a selector on the current page
     fill     fill form fields ({selector = value} table)
     screenshot  capture the current page via the screenshot producer
@@ -43,7 +44,11 @@ The geometric expectations are opt-in per step and browser-only: they
 assert where things are rather than what a page says, which is a fact
 the harness can measure instead of a judgment it has to buy. They are
 only as meaningful as the width they run at, so a scenario asserting
-layout declares ``[browser] viewport``.
+layout declares ``[browser] viewport``. Enforcement stays narrow;
+*capture* is broad — every screenshot step also records a geometry
+survey as ordinary log evidence, asserting nothing, so there is data on
+what these checks would say about pages nobody considers broken
+(``[browser] geometry`` tunes or silences it).
 
 Interpolation: ``{name}`` from saved values, ``{base_url}``,
 ``{keys.<n>.public}``, and the call form ``{sign(keys.<n>, <var>)}``.
@@ -489,7 +494,8 @@ class _BrowserSession:
     :func:`darkroom.pushstub.resolve_options`) installs the Push API
     stub on every document, the same bargain as the authenticator:
     the exam supplies the platform piece the product would otherwise
-    need a bridge for.
+    need a bridge for. ``geometry`` is the survey mode the scenario's
+    browser steps record under (see :func:`_survey_mode`).
     """
 
     def __init__(
@@ -499,8 +505,10 @@ class _BrowserSession:
         webauthn: bool = False,
         prf: bool = True,
         push: dict | None = None,
+        geometry: str = "screenshot",
         timeout_ms: float = 10_000,
     ):
+        self.geometry = geometry
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -601,7 +609,7 @@ def _settled(read, fallback=""):
         return fallback
 
 
-# --- geometric expectations (drive-scripts 1.9) ---------------------------
+# --- geometric expectations (drive-scripts 1.9, 1.10) --------------------
 #
 # What a page *says* and where anything *is* are different claims, and
 # until 1.9 an exposure could only make the first: a gate stayed green on
@@ -609,6 +617,14 @@ def _settled(read, fallback=""):
 # legibility is a judgment -- so the facts move into the harness, which
 # already has the page open in a real browser and can measure, and the
 # judgments stay with the judge reading a screenshot.
+#
+# 1.9 shipped four of these and measurement then showed that the two
+# defects which prompted them -- a button crowding a heading, a table
+# header flush against the next column -- were *adjacent*, never
+# intersecting, so no intersection test could see either. "These must not
+# touch" is a different assertion from "these must not intersect", and
+# 1.10 adds it (min_gap) alongside a line count (max_lines) for a value
+# that has to fit on one line.
 #
 # Measurement happens in the page (geometry needs the live layout);
 # the verdict happens here, in plain functions over boxes, so the rules
@@ -621,54 +637,66 @@ GEOMETRIC_EXPECTATIONS: tuple[str, ...] = (
     "within_viewport",
     "nothing_clipped",
     "no_overlap",
+    "min_gap",
+    "max_lines",
 )
 
 _GEOMETRY_TOLERANCE = 1.0
 
-# the page's own extent: width against the viewport, height against the
-# scrollable document -- an element below the fold is reachable by
-# scrolling, one off the side is not
-_PAGE_METRICS_JS = """() => ({
-  scroll_width: document.documentElement.scrollWidth,
-  inner_width: window.innerWidth,
-  doc_height: Math.max(document.documentElement.scrollHeight, window.innerHeight),
-})"""
+# The settling rule, and the reason these are repeatable across widths:
+# every measurement waits for the document's fonts first. A web font swap
+# moves every text box on the page, so a gap or a line count read
+# mid-swap is a measurement of a page that never existed -- which is the
+# likeliest explanation for a screenshot showing a collision the boxes
+# deny. Bounded at 1s, because a font that never arrives must not hang a
+# run, and followed by the ordinary poll to the shared deadline.
+_FONTS_SETTLED = """
+  try {
+    if (document.fonts && document.fonts.status !== 'loaded') {
+      await Promise.race([
+        document.fonts.ready,
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
+    }
+  } catch (e) { /* no Font Loading API here: nothing to wait for */ }
+"""
 
-# every rendered element matching the selector: its border box in
+# Shared page-side readers. ``boxOf`` is one element's border box in
 # document coordinates (left/top/right/bottom) and in viewport
 # coordinates (view_*), plus the padding box of its nearest clipping
-# ancestor. An element with no layout box (display:none, zero-sized) has
-# no geometry to assert and is left out.
-_ELEMENT_BOXES_JS = """(selector) => {
-  const clips = ['hidden', 'auto', 'scroll'];
+# ancestor; an element with no layout box (display:none, zero-sized) has
+# no geometry to assert and reads as null. ``lineRectsOf`` is one rect
+# per rendered text fragment, which is how line boxes are counted.
+_GEOMETRY_HELPERS = """
+  const CLIPS = ['hidden', 'auto', 'scroll'];
   const name = (el, i) => {
     const id = el.id ? '#' + el.id : '';
     const tag = el.tagName.toLowerCase();
     return i === null ? tag + id : tag + id + '[' + i + ']';
   };
-  const out = [];
-  document.querySelectorAll(selector).forEach((el, i) => {
-    if (!el.getClientRects().length) return;
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 && r.height === 0) return;
-    let clip = null;
+  const clipOf = (el) => {
     for (let a = el.parentElement; a; a = a.parentElement) {
       const s = getComputedStyle(a);
-      if (clips.includes(s.overflowX) || clips.includes(s.overflowY)) {
+      if (CLIPS.includes(s.overflowX) || CLIPS.includes(s.overflowY)) {
         const ar = a.getBoundingClientRect();
         const left = ar.left + a.clientLeft;
         const top = ar.top + a.clientTop;
-        clip = {
+        return {
           what: name(a, null),
           left: left,
           top: top,
           right: left + a.clientWidth,
           bottom: top + a.clientHeight,
         };
-        break;
       }
     }
-    out.push({
+    return null;
+  };
+  const boxOf = (el, i) => {
+    if (!el.getClientRects().length) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return null;
+    return {
       what: name(el, i),
       left: r.left + window.scrollX,
       top: r.top + window.scrollY,
@@ -678,11 +706,71 @@ _ELEMENT_BOXES_JS = """(selector) => {
       view_top: r.top,
       view_right: r.right,
       view_bottom: r.bottom,
-      clip: clip,
+      clip: clipOf(el),
+    };
+  };
+  const lineRectsOf = (el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [];
+    for (const r of range.getClientRects()) {
+      if (r.width <= 0 || r.height <= 0) continue;
+      rects.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+    }
+    return rects;
+  };
+"""
+
+# the page's own extent: width against the viewport, height against the
+# scrollable document -- an element below the fold is reachable by
+# scrolling, one off the side is not
+_PAGE_METRICS_JS = (
+    "async () => {"
+    + _FONTS_SETTLED
+    + """
+  return {
+    scroll_width: document.documentElement.scrollWidth,
+    inner_width: window.innerWidth,
+    doc_height: Math.max(document.documentElement.scrollHeight, window.innerHeight),
+  };
+}"""
+)
+
+# every rendered element matching the selector, as ``boxOf`` reads it
+_ELEMENT_BOXES_JS = (
+    "async (selector) => {"
+    + _FONTS_SETTLED
+    + _GEOMETRY_HELPERS
+    + """
+  const out = [];
+  document.querySelectorAll(selector).forEach((el, i) => {
+    const box = boxOf(el, i);
+    if (box) out.push(box);
+  });
+  return out;
+}"""
+)
+
+# every rendered element matching the selector, with the client rects of
+# its text content: how much text it holds and where each fragment of it
+# landed, which is what a line count is counted from
+_LINE_RECTS_JS = (
+    "async (selector) => {"
+    + _FONTS_SETTLED
+    + _GEOMETRY_HELPERS
+    + """
+  const out = [];
+  document.querySelectorAll(selector).forEach((el, i) => {
+    if (!boxOf(el, i)) return;
+    out.push({
+      what: name(el, i),
+      text: (el.textContent || '').trim().length,
+      rects: lineRectsOf(el),
     });
   });
   return out;
 }"""
+)
 
 
 def _px(value: float) -> str:
@@ -773,6 +861,117 @@ def _overlapping(boxes: list[dict]) -> list[str]:
     return failures
 
 
+def _separation(first: dict, second: dict) -> tuple[float, str]:
+    """How far apart two boxes read, and on which axis.
+
+    The separation of a pair is the **larger** of its two axis gaps.
+    Boxes side by side are separated by the gutter between them even
+    though they share a band of y; stacked boxes by the gutter above and
+    below even though they share a band of x. A diagonal pair is
+    separated by whichever gutter is wider, because one clear channel of
+    whitespace is what makes two boxes read as two things -- taking the
+    smaller would demand a vertical gutter from everything laid out in a
+    row, which fires on every layout there is.
+
+    A negative value is an intersection: closer than touching. Its
+    magnitude is the *smaller* of the two overlaps, which is how far the
+    pair is from being apart at all rather than how deep the collision
+    runs at its worst. So ``no_overlap`` is exactly the ``px = 0`` case
+    of this measure, and ``min_gap`` is the same family with the
+    threshold moved off zero.
+    """
+    across = max(second["left"] - first["right"], first["left"] - second["right"])
+    down = max(second["top"] - first["bottom"], first["top"] - second["bottom"])
+    return (across, "horizontally") if across >= down else (down, "vertically")
+
+
+def _how_close(first: dict, second: dict, gap: float, axis: str) -> str:
+    how = f"{_px(gap)}px apart {axis}" if gap >= 0 else f"overlapping by {_px(-gap)}px"
+    return f"{first['what']} and {second['what']} are {how}"
+
+
+def _too_close(boxes: list[dict], px: float) -> list[str]:
+    """No two of the matched boxes come within ``px`` of each other
+    (drive-scripts 1.10). This is the check the crowding defects needed:
+    a heading whose box ends where a button's begins passes every
+    intersection test and is the defect anyway."""
+    failures = []
+    for index, first in enumerate(boxes):
+        for second in boxes[index + 1 :]:
+            gap, axis = _separation(first, second)
+            if gap < px - _GEOMETRY_TOLERANCE:
+                failures.append(
+                    f"{_how_close(first, second, gap, axis)}, closer than the "
+                    f"{_px(px)}px asked for"
+                )
+    return failures
+
+
+def _closest(boxes: list[dict]) -> str:
+    """The tightest pair among the matched boxes, for the witness: a
+    measurement a judge can read beats a verdict it has to trust."""
+    best: tuple[float, str] | None = None
+    for index, first in enumerate(boxes):
+        for second in boxes[index + 1 :]:
+            gap, axis = _separation(first, second)
+            if best is None or gap < best[0]:
+                best = (gap, _how_close(first, second, gap, axis))
+    return "" if best is None else best[1]
+
+
+def _line_boxes(rects: list[dict]) -> int:
+    """How many line boxes a set of text client rects occupies.
+
+    ``Range.getClientRects()`` over an element's contents yields a rect
+    per rendered text fragment, so one line holding two inline spans
+    yields two rects; rects are grouped into lines by vertical overlap --
+    a rect joins a line when it shares more than half its height with it.
+    Dividing the element's height by its line-height would be cheaper and
+    wrong: it reads padding, borders, and a tall inline image as text
+    lines. Grouping errs toward *fewer* lines when a tall inline straddles
+    two of them, which is the right direction for a check whose first duty
+    is not to cry wolf.
+    """
+    bands: list[list[float]] = []
+    for rect in sorted(rects, key=lambda r: (float(r["top"]), float(r["left"]))):
+        top, bottom = float(rect["top"]), float(rect["bottom"])
+        height = max(bottom - top, 1.0)
+        for band in bands:
+            shared = min(bottom, band[1]) - max(top, band[0])
+            if shared > min(height, max(band[1] - band[0], 1.0)) / 2:
+                band[0] = min(band[0], top)
+                band[1] = max(band[1], bottom)
+                break
+        else:
+            bands.append([top, bottom])
+    return len(bands)
+
+
+def _too_many_lines(elements: list[dict], limit: int) -> list[str]:
+    """Each matching element's rendered text occupies at most ``limit``
+    line boxes (drive-scripts 1.10).
+
+    An element with **no text** is a failure, not a pass. "This value fits
+    on one line" is a claim about nothing when the selector names a
+    wrapper the text does not live in, and the honest answer to a claim
+    about nothing is the one a vacuous selector already gets.
+    """
+    failures = []
+    for element in elements:
+        if not element.get("text"):
+            failures.append(
+                f"{element['what']} has no text, so there are no lines to count"
+            )
+            continue
+        count = _line_boxes(element.get("rects") or [])
+        if count > limit:
+            failures.append(
+                f"{element['what']} renders on {count} lines, more than the "
+                f"{limit} asked for"
+            )
+    return failures
+
+
 def _geometry_selector(key: str, value) -> str:
     if not isinstance(value, str) or not value.strip():
         extra = (
@@ -786,6 +985,64 @@ def _geometry_selector(key: str, value) -> str:
     return value
 
 
+def _geometry_target(key: str, value, unit: str) -> tuple[str, float]:
+    """``min_gap`` and ``max_lines`` each need two values, so they take a
+    table: ``min_gap = { selector = ".page-header > *", px = 8 }``.
+
+    The selector stays in the value position every other geometric key
+    puts it in, and the number carries the name of its unit -- the
+    precedent is ``[browser] viewport = { width, height }``, which is the
+    other option in this vocabulary that needs more than one value. There
+    is deliberately no default threshold: 8px rather than 4px is a house
+    style this project does not have, and the number is the whole claim.
+    """
+    if not isinstance(value, dict):
+        raise DriveError(
+            f"'{key}' takes a table, got {value!r} — "
+            f'{key} = {{ selector = "...", {unit} = ... }}'
+        )
+    selector = value.get("selector")
+    if not isinstance(selector, str) or not selector.strip():
+        raise DriveError(f"'{key}' needs a selector, got {selector!r}")
+    unexpected = [name for name in value if name not in ("selector", unit)]
+    if unexpected:
+        raise DriveError(
+            f"'{key}' takes selector and {unit}, not {sorted(unexpected)}"
+        )
+    threshold = value.get(unit)
+    ok = not isinstance(threshold, bool) and isinstance(threshold, (int, float))
+    if unit == "lines":
+        ok = ok and isinstance(threshold, int)
+    if not ok or threshold <= 0:
+        extra = (
+            " — the zero case is no_overlap"
+            if unit == "px"
+            else " — a whole number of lines"
+        )
+        raise DriveError(
+            f"'{key}' needs a positive '{unit}', got {threshold!r}{extra}"
+        )
+    return selector, float(threshold) if unit == "px" else int(threshold)
+
+
+_PAIRWISE_EXPECTATIONS = ("no_overlap", "min_gap")
+
+
+def _nothing_to_compare(key: str, selector: str, boxes: list) -> str:
+    """The vacuous-pass guard. A selector that matches nothing passes
+    vacuously, and a vacuous pass is the one thing an expectation must
+    never be; a pairwise check over a single element is vacuous the same
+    way, since there is no pair to measure."""
+    if not boxes:
+        return f"selector '{selector}' matched no rendered element"
+    if len(boxes) < 2 and key in _PAIRWISE_EXPECTATIONS:
+        return (
+            f"selector '{selector}' matched one rendered element, and {key} "
+            "compares pairs: name at least two things"
+        )
+    return ""
+
+
 def _measure_geometry(page, key: str, value) -> tuple[list[str], dict]:
     """One measurement of one invariant: (failures, witness)."""
     if key == "no_page_overflow":
@@ -794,13 +1051,34 @@ def _measure_geometry(page, key: str, value) -> tuple[list[str], dict]:
             "scroll_width": metrics["scroll_width"],
             "inner_width": metrics["inner_width"],
         }
+    if key == "max_lines":
+        selector, limit = _geometry_target(key, value, "lines")
+        elements = page.evaluate(_LINE_RECTS_JS, selector)
+        witness: dict = {
+            "selector": selector,
+            "lines": limit,
+            "matched": len(elements),
+        }
+        if not elements:
+            return [f"selector '{selector}' matched no rendered element"], witness
+        counted = [_line_boxes(e.get("rects") or []) for e in elements]
+        witness["most_lines"] = max(counted)
+        return _too_many_lines(elements, limit), witness
+    if key == "min_gap":
+        selector, px = _geometry_target(key, value, "px")
+        boxes = page.evaluate(_ELEMENT_BOXES_JS, selector)
+        witness = {"selector": selector, "px": px, "matched": len(boxes)}
+        vacuous = _nothing_to_compare(key, selector, boxes)
+        if vacuous:
+            return [vacuous], witness
+        witness["closest"] = _closest(boxes)
+        return _too_close(boxes, px), witness
     selector = _geometry_selector(key, value)
     boxes = page.evaluate(_ELEMENT_BOXES_JS, selector)
-    witness: dict = {"selector": selector, "matched": len(boxes)}
-    if not boxes:
-        # a selector that matches nothing passes vacuously, and a vacuous
-        # pass is the one thing an expectation must never be
-        return [f"selector '{selector}' matched no rendered element"], witness
+    witness = {"selector": selector, "matched": len(boxes)}
+    vacuous = _nothing_to_compare(key, selector, boxes)
+    if vacuous:
+        return [vacuous], witness
     if key == "within_viewport":
         metrics = page.evaluate(_PAGE_METRICS_JS)
         witness["viewport_width"] = metrics["inner_width"]
@@ -849,6 +1127,239 @@ def _evaluate_geometry(expect: dict, page) -> tuple[str | None, dict]:
                 shown.append(f"and {len(failures) - len(shown)} more")
             return f"{key}: " + "; ".join(shown), found
     return None, found
+
+
+# --- the geometry survey (drive-scripts 1.10) ----------------------------
+#
+# Capture broadly, enforce narrowly. The expectations above are opt-in,
+# which is right for *enforcement*: default-on would re-mean every
+# existing gate, and a dependency bump moving a box two pixels would flip
+# a green scenario red with no authoring change. But opt-in alone leaves
+# no data on how often these would fire on pages nobody considers broken,
+# which is exactly what the default-on decision is waiting on. So the
+# engine records geometry as evidence without asserting anything.
+#
+# What it records is a *summary*, not the element tree. Dumping every box
+# on a real page is hundreds of kilobytes per step of numbers no judge
+# will read, and the two things the survey is for -- false-positive data,
+# and handing the judge measurements instead of pixels to infer from --
+# are both better served by the aggregates plus a handful of named
+# examples. The counts are literally what the enforced checks would say,
+# computed by the same verdict functions, so "would nothing_clipped fire
+# here" is answered rather than estimated.
+
+_SURVEY_SELECTORS: tuple[str, ...] = (
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "p", "li", "th", "td", "time", "label",
+    "button", "a", "input", "select", "textarea", "summary",
+    '[role="button"]',
+)
+_SURVEY_SELECTOR = ", ".join(_SURVEY_SELECTORS)
+
+# bounds, so the survey stays cheap enough to be on by default: one
+# evaluate, a capped element count, line counting only on short text (a
+# paragraph is meant to wrap; a heading, a cell, a button label is not),
+# and a handful of examples in the record
+_SURVEY_ELEMENTS = 200
+_SURVEY_LINES = 60
+_SURVEY_TEXT = 120
+_SURVEY_SHOWN = 5
+
+# the candidate thresholds a later default-on decision would pick from:
+# how many pairs on this page sit under each one
+_SURVEY_GAPS = (1, 4, 8, 16)
+
+_SURVEY_JS = (
+    "async (opts) => {"
+    + _FONTS_SETTLED
+    + _GEOMETRY_HELPERS
+    + """
+  const out = [];
+  const nodes = document.querySelectorAll(opts.selector);
+  let lined = 0;
+  let capped = false;
+  for (let i = 0; i < nodes.length; i++) {
+    if (out.length >= opts.elements) { capped = true; break; }
+    const box = boxOf(nodes[i], i);
+    if (!box) continue;
+    const text = (nodes[i].textContent || '').trim();
+    box.text = text.length;
+    if (text.length > 0 && text.length <= opts.text && lined < opts.lines) {
+      box.rects = lineRectsOf(nodes[i]);
+      lined += 1;
+    }
+    out.push(box);
+  }
+  return {
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    document: {
+      scroll_width: document.documentElement.scrollWidth,
+      height: Math.max(document.documentElement.scrollHeight, window.innerHeight),
+    },
+    boxes: out,
+    capped: capped,
+  };
+}"""
+)
+
+
+def _contains(outer: dict, inner: dict) -> bool:
+    tol = _GEOMETRY_TOLERANCE
+    return (
+        outer["left"] <= inner["left"] + tol
+        and outer["top"] <= inner["top"] + tol
+        and outer["right"] >= inner["right"] - tol
+        and outer["bottom"] >= inner["bottom"] - tol
+    )
+
+
+def _crowding_pairs(boxes: list[dict]):
+    """Every pair whose separation says something about crowding. Pairs
+    where one box contains the other are left out: that is nesting -- a
+    label inside its button, a cell inside its row -- and nesting is how
+    layout works, so counting it would drown the survey's numbers in
+    negative gaps that mean nothing.
+
+    The enforced ``min_gap`` keeps those pairs on purpose. There an author
+    named the set, and a set naming both a parent and its child is an
+    authoring mistake worth hearing about; here nobody named anything.
+    """
+    for index, first in enumerate(boxes):
+        for second in boxes[index + 1 :]:
+            if _contains(first, second) or _contains(second, first):
+                continue
+            gap, axis = _separation(first, second)
+            yield gap, axis, first, second
+
+
+def _survey_of(raw: dict) -> dict:
+    """Summarize one measured page. Asserts nothing: this is evidence."""
+    boxes = [b for b in (raw.get("boxes") or []) if "left" in b]
+    viewport = raw.get("viewport") or {}
+    document = raw.get("document") or {}
+    metrics = {
+        "scroll_width": document.get("scroll_width", 0),
+        "inner_width": viewport.get("width", 0),
+        "doc_height": document.get("height", 0),
+    }
+    overflow = _page_overflows(metrics)
+    outside = _outside_viewport(boxes, metrics)
+    clipped = _clipped(boxes)
+
+    overlapping: list[str] = []
+    tightest: list[tuple[float, str]] = []
+    under = {str(threshold): 0 for threshold in _SURVEY_GAPS}
+    pairs = 0
+    for gap, axis, first, second in _crowding_pairs(boxes):
+        pairs += 1
+        for threshold in _SURVEY_GAPS:
+            if gap < threshold - _GEOMETRY_TOLERANCE:
+                under[str(threshold)] += 1
+        how = _how_close(first, second, gap, axis)
+        if gap < -_GEOMETRY_TOLERANCE:
+            overlapping.append(how)
+        tightest.append((gap, how))
+    tightest.sort(key=lambda entry: entry[0])
+
+    counted = [
+        (box["what"], _line_boxes(box["rects"]))
+        for box in boxes
+        if box.get("rects") is not None
+    ]
+    wrapping = [(what, lines) for what, lines in counted if lines > 1]
+
+    return {
+        "viewport": {
+            "width": viewport.get("width"),
+            "height": viewport.get("height"),
+        },
+        "document": {
+            "scroll_width": document.get("scroll_width"),
+            "height": document.get("height"),
+        },
+        "page_overflow": {"ok": not overflow, "detail": overflow[0] if overflow else ""},
+        "selectors": _SURVEY_SELECTOR,
+        "measured": len(boxes),
+        "capped": bool(raw.get("capped")),
+        "outside_viewport": {
+            "count": len(outside),
+            "examples": outside[:_SURVEY_SHOWN],
+        },
+        "clipped": {"count": len(clipped), "examples": clipped[:_SURVEY_SHOWN]},
+        "overlapping": {
+            "count": len(overlapping),
+            "examples": overlapping[:_SURVEY_SHOWN],
+        },
+        "gaps": {
+            "pairs": pairs,
+            "under": under,
+            "closest": [how for _, how in tightest[:_SURVEY_SHOWN]],
+        },
+        "lines": {
+            "measured": len(counted),
+            "wrapping": len(wrapping),
+            "examples": [
+                f"{what} renders on {lines} lines"
+                for what, lines in wrapping[:_SURVEY_SHOWN]
+            ],
+        },
+    }
+
+
+def _geometry_survey(page) -> dict:
+    return _survey_of(
+        page.evaluate(
+            _SURVEY_JS,
+            {
+                "selector": _SURVEY_SELECTOR,
+                "elements": _SURVEY_ELEMENTS,
+                "lines": _SURVEY_LINES,
+                "text": _SURVEY_TEXT,
+            },
+        )
+    )
+
+
+def _survey_mode(value) -> str:
+    """``[browser] geometry``: ``true`` (the default) surveys every
+    ``screenshot`` step, ``"all"`` surveys every browser step, ``false``
+    surveys none.
+
+    The default is screenshot steps rather than every browser step, and
+    that is a narrowing of what the issue asked for. A screenshot step is
+    the one whose whole purpose is "here is the page, look at it", and the
+    survey is that same moment in numbers -- the measurements a judge
+    would otherwise infer from the pixels beside it. A ``goto`` followed
+    by a ``click`` and a ``fill`` would survey nearly the same page three
+    more times, tripling the cost and diluting the manifest with
+    near-duplicate records, for data the screenshot step already carries.
+    ``"all"`` is there for the case that wants the reflow a click caused.
+    """
+    if value is None or value is True:
+        return "screenshot"
+    if value is False:
+        return "off"
+    if isinstance(value, str) and value.strip().lower() == "all":
+        return "all"
+    raise DriveError(
+        f'[browser] geometry takes true, false, or "all", got {value!r}'
+    )
+
+
+def _surveys_geometry(kind: str, mode: str) -> bool:
+    if mode == "off":
+        return False
+    return mode == "all" or kind == "screenshot"
+
+
+def _log_geometry_survey(capture: EvidenceCapture, name: str, page) -> None:
+    """Evidence, not a gate. A survey that cannot be taken is recorded as
+    such; it must never be able to fail a step, or it stops being free."""
+    try:
+        survey = _geometry_survey(page)
+    except Exception as exc:
+        survey = {"error": str(exc).splitlines()[0]}
+    capture.log(f"{name}.geometry", survey)
 
 
 def _evaluate_browser_expect(
@@ -946,6 +1457,10 @@ def _run_browser_step(
         expect = ctx.interpolate_json(step.get("expect", {}))
         detail, found = _evaluate_browser_expect(expect, page, status)
         _log_expect_witness(capture, step.get("name", kind), expect, found, detail)
+        # after the expectations, so the survey records the page as it
+        # settled -- the same page the expectations were measured against
+        if _surveys_geometry(kind, getattr(session, "geometry", "screenshot")):
+            _log_geometry_survey(capture, step.get("name", kind), page)
         return detail
     except DriveError:
         raise
@@ -1662,6 +2177,7 @@ def drive_scenario(
                 webauthn=bool(browser_options.get("webauthn")),
                 prf=bool(browser_options.get("prf", True)),
                 push=push,
+                geometry=_survey_mode(browser_options.get("geometry")),
             )
 
         capture = EvidenceCapture(scenario)

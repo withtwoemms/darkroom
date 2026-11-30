@@ -29,7 +29,9 @@ expect = { selector_visible = '#save[data-state="ready"]' }
 name = "empty_state"          # where things are, not only what the page says
 kind = "screenshot"
 full_page = true
-expect = { no_page_overflow = true, no_overlap = "#note-form > *" }
+# min_gap is the crowding check: the page's blocks must not merely avoid
+# collision, they must read as separate things
+expect = { no_page_overflow = true, no_overlap = "#note-form > *", min_gap = { selector = "main > *", px = 8 } }
 
 [[step]]
 name = "type_note"
@@ -46,4 +48,6 @@ expect = { body_contains = "fix the enlarger", selector_visible = '#notes li[dat
 name = "saved_state"
 kind = "screenshot"
 full_page = true
-expect = { no_page_overflow = true, nothing_clipped = "#notes li" }
+# a saved note is one line at this width, and a wrap would say the
+# column is too narrow for what it holds
+expect = { no_page_overflow = true, nothing_clipped = "#notes li", max_lines = { selector = "#notes li", lines = 1 } }
