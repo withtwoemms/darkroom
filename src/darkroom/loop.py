@@ -12,7 +12,10 @@ Opacity is preserved by construction: a :class:`JudgeReport` carries the
 evaluation (scores — read by the loop, never shown to the builder) and
 the feedback (builder-safe prose, authored by the judge — carried by the
 loop, never derived from scores). The loop is a courier that may read
-one envelope and must not open the other.
+one envelope and must not open the other. It adds one line of its own
+to the builder's: a call cut off by its wall clock is reported to the
+next one, because the loop is the only party that knows and the builder
+is the only one that can act on it. That line carries no scores either.
 
 Loop policy is operator authority. Per the adapter's trust rule it is
 never read from the tenant's ``darkroom.toml``.
@@ -34,16 +37,26 @@ class LoopError(Exception):
     pass
 
 
+# consecutive timeouts of one role that end a campaign, unless the
+# operator sets the role's own number
+DEFAULT_MAX_TIMEOUTS = 2
+
+
 class AgentTimeout(Exception):
     """A role's agent ran past the wall clock it was given.
 
     Raised by the role implementations rather than letting
     ``subprocess.TimeoutExpired`` escape, because a timeout is an
     *outcome* of an iteration and not a defect in the engine: the loop
-    records it, keeps the work, and stops with a readable reason. The
-    partial stdout and elapsed time travel with it so the call can
-    still be metered — spend already incurred is not zero just because
-    the agent was killed.
+    records it, keeps the work, tells the next iteration about it, and
+    ends the campaign only on a run of them. The partial stdout and
+    elapsed time travel with it so the call can still be metered —
+    spend already incurred is not zero just because the agent was
+    killed.
+
+    ``tolerance`` is the role's own stopping rule, carried with the
+    report because the loop never reads role configuration: how many
+    *consecutive* timeouts of this role end the campaign.
     """
 
     def __init__(
@@ -52,19 +65,47 @@ class AgentTimeout(Exception):
         timeout: float,
         stdout: str = "",
         duration: float = 0.0,
+        tolerance: int = DEFAULT_MAX_TIMEOUTS,
     ):
         super().__init__(f"{role} exceeded {timeout:g}s")
         self.role = role
         self.timeout = timeout
         self.stdout = stdout
         self.duration = duration
+        self.tolerance = tolerance
 
 
 BLOCKER_FILENAME = "HARNESS-BLOCKER.md"
 CAMPAIGN_FILENAME = "campaign.json"
 # the action recorded for an iteration whose judge or builder ran out of
-# wall clock; a campaign that reaches it stops rather than re-spending
+# wall clock; a run of them by one role ends the campaign
 TIMED_OUT = "timed-out"
+
+
+def timeout_notice(expired: AgentTimeout, changed: list[str]) -> str:
+    """What the next iteration has to tell the builder about this one.
+
+    A timeout is information the builder can act on — it took on more
+    than one call could finish — and the loop is the only party that
+    knows. Discarding it is the larger loss, so it travels in the
+    feedback the builder already reads: an agent builder and a hook
+    builder both receive it with no change to either contract. It
+    carries no scores, and the judge's own prose is left intact beneath
+    it.
+    """
+    finished = ", ".join(changed) if changed else "nothing it had finished"
+    return (
+        "## The previous iteration ran out of time\n\n"
+        f"Your last call was stopped mid-edit at its {expired.timeout:g}s "
+        "limit. What stood in the working tree at that moment was "
+        f"committed as a checkpoint ({finished}), so none of it is lost — "
+        "but the call ended without reporting what it had learned, and "
+        "the whole limit was spent.\n\n"
+        "Take on less this time. Pick the smallest change that moves one "
+        "observed behavior, finish it, and leave the rest to the next "
+        "iteration: several small complete passes converge, and one "
+        "unfinished large pass does not."
+    )
 
 
 @dataclass(frozen=True)
@@ -225,6 +266,40 @@ def declare_campaign(ctx: LoopContext, policy: LoopPolicy) -> None:
         pass
 
 
+def conclude_campaign(ctx: LoopContext, reason: str, iterations: int) -> None:
+    """Record that the campaign is over, and why.
+
+    Without this a report has only recency to go on, so a campaign that
+    has just stopped reads as running until its last activity goes
+    stale — the same wrong answer in the other direction. Only a
+    declared campaign is concluded: nothing here creates a record of a
+    run that never started.
+    """
+    directory = campaign_dir(ctx)
+    if directory is None:
+        return
+    marker = directory / CAMPAIGN_FILENAME
+    if not marker.is_file():
+        return
+    try:
+        declared = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        declared = {}
+    if not isinstance(declared, dict):
+        declared = {}
+    declared.update(
+        {
+            "ended_at": datetime.now().isoformat(),
+            "reason": reason,
+            "iterations": iterations,
+        }
+    )
+    try:
+        marker.write_text(json.dumps(declared, indent=2))
+    except OSError:
+        pass
+
+
 def score_for(evaluation: Evaluation, scenario: str | None) -> float:
     """The score a scenario-scoped run is held to: that scenario's own
     percentage, or the whole evaluation's when the run was not scoped."""
@@ -290,6 +365,18 @@ class ConvergenceLoop:
                 )
 
     def run(self, ctx: LoopContext) -> ConvergenceResult:
+        """Converge, and leave behind what happened either way."""
+        try:
+            result = self._converge(ctx)
+        except LoopError:
+            # a campaign that died is over too; a reader with only
+            # recency to go on would call it running for a quarter hour
+            conclude_campaign(ctx, "error", 0)
+            raise
+        conclude_campaign(ctx, result.reason, len(result.iterations))
+        return result
+
+    def _converge(self, ctx: LoopContext) -> ConvergenceResult:
         if not self.checkpointer.is_clean(ctx):
             raise LoopError(
                 "working tree is not clean; the loop makes checkpoints and "
@@ -303,6 +390,10 @@ class ConvergenceLoop:
         best_ref = self.checkpointer.current(ctx)
         stagnation = 0
         blocker_standing = False
+        # consecutive timeouts per role, and what the next build must be
+        # told about the last one
+        timeouts: dict[str, int] = {}
+        pending_notice = ""
 
         def _escalation(stag: int) -> Escalation:
             escalation = Escalation.for_stagnation(stag, self.policy)
@@ -319,18 +410,25 @@ class ConvergenceLoop:
                 )
             return escalation
 
-        def _timed_out(record: IterationRecord) -> ConvergenceResult:
-            """Close the campaign on a timeout: record it, remember it,
-            report it. Continuing would re-prompt the same role at the
-            same limit, so the next iteration's likeliest outcome is
-            another full wall clock spent for no score."""
+        def _close(record: IterationRecord) -> None:
+            """Record an iteration, remember it, report it."""
             records.append(record)
             self._remember(ctx, record)
             if self.on_iteration:
                 self.on_iteration(record)
-            return ConvergenceResult(
-                converged=False, reason=TIMED_OUT, iterations=records
-            )
+
+        def _tolerated(expired: AgentTimeout) -> bool:
+            """Count this timeout against the role's run of them.
+
+            One timeout is not a verdict on the campaign: the next
+            iteration drives and judges afresh over whatever the timed-out
+            call did land, so its feedback is new and usually shorter. A
+            *run* of them by the same role is the signal that the work
+            per call does not fit the clock, and that ends the campaign.
+            A successful call by a role clears its count.
+            """
+            timeouts[expired.role] = timeouts.get(expired.role, 0) + 1
+            return timeouts[expired.role] < max(1, int(expired.tolerance))
 
         for number in range(1, self.policy.max_iterations + 1):
             escalation_in = _escalation(stagnation)
@@ -339,7 +437,7 @@ class ConvergenceLoop:
                 report = self.judge.judge(ctx, assessment, escalation_in)
             except AgentTimeout as expired:
                 # nothing was scored, so the iteration carries no score
-                return _timed_out(
+                _close(
                     IterationRecord(
                         number=number,
                         score=None,
@@ -351,6 +449,12 @@ class ConvergenceLoop:
                         timeout=str(expired),
                     )
                 )
+                if _tolerated(expired):
+                    continue
+                return ConvergenceResult(
+                    converged=False, reason=TIMED_OUT, iterations=records
+                )
+            timeouts["judge"] = 0
             score = score_for(report.evaluation, ctx.scenario)
 
             if (
@@ -358,7 +462,7 @@ class ConvergenceLoop:
                 and assessment.tests_passed
                 and assessment.verify_ok
             ):
-                records.append(
+                _close(
                     IterationRecord(
                         number=number,
                         score=score,
@@ -369,9 +473,6 @@ class ConvergenceLoop:
                         checkpoint=self.checkpointer.current(ctx),
                     )
                 )
-                self._remember(ctx, records[-1])
-                if self.on_iteration:
-                    self.on_iteration(records[-1])
                 return ConvergenceResult(
                     converged=True, reason="converged", iterations=records
                 )
@@ -388,24 +489,36 @@ class ConvergenceLoop:
                 stagnation += 1
 
             escalation_out = _escalation(stagnation)
+            feedback = report.feedback
+            if pending_notice:
+                # the builder is the party that can act on it, and this
+                # is the channel it reads
+                feedback = f"{pending_notice}\n\n{feedback}"
+                pending_notice = ""
             try:
-                self.builder.build(ctx, report.feedback, escalation_out)
+                self.builder.build(ctx, feedback, escalation_out)
             except AgentTimeout as expired:
                 # the builder was killed mid-edit, but whatever it had
                 # already written is in the tree: checkpoint it exactly
                 # as a completed iteration would, so the work survives
                 # and the tree the loop leaves is still clean
-                return _timed_out(
-                    self._timeout_record(
-                        ctx,
-                        number=number,
-                        score=score,
-                        best_score=best_score,
-                        stagnation=stagnation,
-                        escalation=escalation_out,
-                        expired=expired,
-                    )
+                record = self._timeout_record(
+                    ctx,
+                    number=number,
+                    score=score,
+                    best_score=best_score,
+                    stagnation=stagnation,
+                    escalation=escalation_out,
+                    expired=expired,
                 )
+                _close(record)
+                if _tolerated(expired):
+                    pending_notice = timeout_notice(expired, record.changed_files)
+                    continue
+                return ConvergenceResult(
+                    converged=False, reason=TIMED_OUT, iterations=records
+                )
+            timeouts["builder"] = 0
             ref = self.checkpointer.checkpoint(
                 ctx, f"auto: iteration {number} ({score:.1f}%)"
             )
@@ -413,21 +526,19 @@ class ConvergenceLoop:
             raised = any(Path(f).name == BLOCKER_FILENAME for f in changed)
             if raised:
                 blocker_standing = True
-            record = IterationRecord(
-                number=number,
-                score=score,
-                best_score=best_score,
-                stagnation=stagnation,
-                escalation=escalation_out,
-                action=action,
-                checkpoint=ref,
-                changed_files=changed,
-                blocker_raised=raised,
+            _close(
+                IterationRecord(
+                    number=number,
+                    score=score,
+                    best_score=best_score,
+                    stagnation=stagnation,
+                    escalation=escalation_out,
+                    action=action,
+                    checkpoint=ref,
+                    changed_files=changed,
+                    blocker_raised=raised,
+                )
             )
-            records.append(record)
-            self._remember(ctx, record)
-            if self.on_iteration:
-                self.on_iteration(record)
 
         return ConvergenceResult(
             converged=False, reason="exhausted", iterations=records

@@ -15,7 +15,8 @@ vault. Template substitution is sequential token replacement, so
 literal braces in prompt bodies need no escaping.
 
 Each role runs under a wall clock from its own operator config
-(``[judge] timeout``, ``[builder] timeout``). Reaching it raises
+(``[judge] timeout``, ``[builder] timeout``, with ``max_timeouts``
+consecutive ones ending the campaign). Reaching it raises
 :class:`darkroom.loop.AgentTimeout` — the call is still metered, with
 no usage summary to parse, and the loop decides what a timed-out
 iteration means. It is announced before every call, so an operator
@@ -256,6 +257,7 @@ def _invoke(
                 else str(partial)
             ),
             duration=time.monotonic() - started,
+            tolerance=config.max_timeouts,
         ) from None
     stdout = completed.stdout.decode("utf-8", errors="replace")
     return stdout, time.monotonic() - started

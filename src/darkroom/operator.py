@@ -19,7 +19,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover - exercised only on 3.10
     import tomli as tomllib
 
-from darkroom.loop import LoopPolicy
+from darkroom.loop import DEFAULT_MAX_TIMEOUTS, LoopPolicy
 
 # --output-format json makes the CLI report token usage and cost on
 # stdout, which the loop meters into usage.jsonl; a custom template
@@ -36,7 +36,8 @@ BUILDER_DIAGNOSTIC_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 # How long one call may run, per role: a judge reads evidence and writes
 # a verdict, a builder reads a codebase and edits it, so their appetites
 # differ. Reaching the limit is an outcome the loop records, not a crash
-# — but it ends a campaign, so the operator owns the number.
+# — the campaign continues and the next call is told — and a run of
+# them by one role is what ends it, so the operator owns both numbers.
 JUDGE_DEFAULT_TIMEOUT = 1800.0
 BUILDER_DEFAULT_TIMEOUT = 3600.0
 
@@ -50,6 +51,9 @@ class RoleConfig:
     escalated_model: str | None = None
     diagnostic_tools: tuple[str, ...] = ()
     timeout: float = JUDGE_DEFAULT_TIMEOUT
+    # consecutive timeouts of this role that end the campaign; 1 stops
+    # on the first
+    max_timeouts: int = DEFAULT_MAX_TIMEOUTS
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,19 @@ def _timeout(raw: dict, role: str, default: float) -> float:
     return float(value)
 
 
+def _max_timeouts(raw: dict, role: str) -> int:
+    """How many of this role's consecutive timeouts end the campaign.
+    One timeout is tolerated by default because the next iteration
+    re-drives and re-judges, so its feedback is new; 1 is the operator
+    asking to stop on the first."""
+    value = raw.get("max_timeouts", DEFAULT_MAX_TIMEOUTS)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"[{role}] max_timeouts must be a whole number")
+    if value < 1:
+        raise ValueError(f"[{role}] max_timeouts must be at least 1")
+    return value
+
+
 def loads_operator(text: str) -> OperatorConfig:
     data = tomllib.loads(text)
 
@@ -94,6 +111,7 @@ def loads_operator(text: str) -> OperatorConfig:
         else judge_raw.get("invoke", DEFAULT_INVOKE),
         template_path=Path(judge_raw["template"]) if "template" in judge_raw else None,
         timeout=_timeout(judge_raw, "judge", JUDGE_DEFAULT_TIMEOUT),
+        max_timeouts=_max_timeouts(judge_raw, "judge"),
     )
     builder = RoleConfig(
         model=builder_raw.get("model", "claude-sonnet-5"),
@@ -109,6 +127,7 @@ def loads_operator(text: str) -> OperatorConfig:
             builder_raw.get("diagnostic_tools", BUILDER_DIAGNOSTIC_TOOLS)
         ),
         timeout=_timeout(builder_raw, "builder", BUILDER_DEFAULT_TIMEOUT),
+        max_timeouts=_max_timeouts(builder_raw, "builder"),
     )
 
     defaults = LoopPolicy()

@@ -51,7 +51,7 @@ Iteration entry (parsed from iteration memory; all fields beyond
 | `action` | string | `converged`, `built`, `reprinted-from-best`, or `timed-out` *(1.3)* (a consumer SHOULD also accept `rolled-back-and-built`, the pre-1.2 spelling) |
 | `escalation` | array of strings | fired dials (`diagnostic`, `model-escalation`) |
 | `blocker` *(1.1)* | boolean | the builder raised a blocker this iteration, disputing the exam |
-| `timeout` *(1.3)* | string | the role that ran out of wall clock and the limit it was given, e.g. `builder exceeded 3600s` |
+| `timeout` *(1.3)* | string | the role that ran out of wall clock and the limit it was given, e.g. `builder exceeded 3600s`. A single one does not end a campaign, so a consumer MUST NOT read a `timed-out` iteration as the last one |
 | `changed` | array of strings | files changed by the iteration |
 
 Evaluation summary:

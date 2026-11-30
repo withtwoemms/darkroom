@@ -108,10 +108,23 @@ MUST NOT be implemented.
 - Hooks run via `sh -c` in the project root, non-interactively, under
   operator-configured timeouts. Reaching a timeout is an iteration
   *outcome*, not an engine fault: the loop records the iteration as
-  `timed-out`, keeps whatever the role produced, and stops. Note the
-  asymmetry with the blocker channel above — a blocker never halts a
-  run because it is a claim the builder *makes*, while a timeout is a
-  limit the operator *set*.
+  `timed-out`, keeps whatever the role produced, and carries on. A
+  builder that was cut off is told so in its next feedback — which role,
+  what the limit was, what survived as a checkpoint, and the instruction
+  implied: take on less in one pass. The information is the point; a
+  timeout silently discarded is the larger loss.
+- A campaign ends only on **consecutive** timeouts of the same role
+  (`max_timeouts` per role, default 2; a completed call by that role
+  clears the count). One timeout is not a verdict, because the next
+  iteration drives and judges afresh over whatever the cut-off call did
+  land: its feedback is new, and usually shorter.
+- This keeps the blocker channel's invariant whole rather than relying
+  on the operator-set-the-limit distinction to carry it. Builder
+  behavior alone cannot halt a campaign: a blocker never halts one, and
+  a builder that stalls spends a limit, gets told, and is asked to do
+  less. Only a *persistent* mismatch between the work per call and the
+  clock ends the run, which is a fact about the configuration and not a
+  signal the builder can send.
 - Hook stdout/stderr are captured, not inherited — a hook
   communicates through its contract files, not its output stream.
 - Contract files live under operator-side state, one set per

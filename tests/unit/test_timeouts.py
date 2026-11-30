@@ -4,17 +4,19 @@ A builder once exceeded the hard-coded 3600s limit on iteration 1 and
 ``subprocess.TimeoutExpired`` travelled out of the role, through the
 loop, and killed the campaign — no checkpoint, no record, and a
 campaign history reading ``[0]`` for an iteration that had taken a
-scenario from 9 of 20 steps green to 18. These tests hold the three
-halves of the answer: the limit is the operator's to set, reaching it
-is reported as an outcome rather than raised as a crash, and the loop
-records that outcome, keeps the work, and stops where a reader can see
-why.
+scenario from 9 of 20 steps green to 18. These tests hold the answer:
+the limit and the run of them that ends a campaign are the operator's
+to set, reaching the limit is reported as an outcome rather than raised
+as a crash, and the loop records that outcome, keeps the work, tells
+the next call so it can take on less, and ends the campaign only on
+consecutive timeouts of the same role.
 
 The subprocess is always stubbed. Nothing here waits on a clock — the
 point is the exception path, and an hour of real waiting would test the
 operating system rather than darkroom.
 """
 
+import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +28,8 @@ from darkroom.agents import AgentBuilder, human_duration
 from darkroom.dossier import _parse_builder_log
 from darkroom.evaluation import CriterionResult, Evaluation, ScenarioEvaluation
 from darkroom.loop import (
+    CAMPAIGN_FILENAME,
+    DEFAULT_MAX_TIMEOUTS,
     TIMED_OUT,
     AgentTimeout,
     Assessment,
@@ -43,8 +47,6 @@ from darkroom.operator import (
 )
 from darkroom.status import assemble_status
 from darkroom.usage import read_usage
-
-NOW = datetime(2026, 11, 28, 3, 0, 0)
 
 
 def _evaluation(score: float, scenario="notes_page") -> Evaluation:
@@ -75,31 +77,43 @@ class ScriptedAssessor:
 
 
 class ScriptedJudge:
-    """Scores, then times out on the iteration named."""
+    """Scores, except on the calls named, where it runs out of time."""
 
-    def __init__(self, scores, timeout_on=None):
+    def __init__(self, scores, timeout_on=(), tolerance=DEFAULT_MAX_TIMEOUTS):
         self.scores = list(scores)
-        self.timeout_on = timeout_on
+        self.timeout_on = set(timeout_on)
+        self.tolerance = tolerance
         self.iteration = 0
 
     def judge(self, ctx, assessment, escalation):
         self.iteration += 1
-        if self.iteration == self.timeout_on:
-            raise AgentTimeout(role="judge", timeout=1800)
+        if self.iteration in self.timeout_on:
+            raise AgentTimeout(
+                role="judge", timeout=1800, tolerance=self.tolerance
+            )
         return JudgeReport(
             evaluation=_evaluation(self.scores.pop(0)), feedback="try harder"
         )
 
 
 class TimingOutBuilder:
-    def __init__(self, timeout_on=1):
-        self.timeout_on = timeout_on
+    """Builds, except on the calls named, where it runs out of time.
+    Keeps the feedback it was handed, which is where a timeout has to
+    reach the next call."""
+
+    def __init__(self, timeout_on=(1,), tolerance=DEFAULT_MAX_TIMEOUTS):
+        self.timeout_on = set(timeout_on)
+        self.tolerance = tolerance
         self.calls = 0
+        self.feedback: list[str] = []
 
     def build(self, ctx, feedback, escalation):
         self.calls += 1
-        if self.calls >= self.timeout_on:
-            raise AgentTimeout(role="builder", timeout=3600)
+        self.feedback.append(feedback)
+        if self.calls in self.timeout_on:
+            raise AgentTimeout(
+                role="builder", timeout=3600, tolerance=self.tolerance
+            )
 
 
 class FakeCheckpointer:
@@ -168,6 +182,24 @@ class TestConfiguredLimit:
         builder = AgentBuilder(RoleConfig(model="b", tools=(), timeout=42))
         assert builder.timeout == 42
 
+    def test_the_tolerated_run_of_timeouts_defaults_to_two(self):
+        config = loads_operator("[judge]\nmodel = 'j'\n[builder]\nmodel = 'b'\n")
+        assert config.judge.max_timeouts == DEFAULT_MAX_TIMEOUTS == 2
+        assert config.builder.max_timeouts == 2
+
+    def test_each_role_takes_its_own_tolerance(self):
+        config = loads_operator(
+            "[judge]\nmodel = 'j'\nmax_timeouts = 1\n"
+            "[builder]\nmodel = 'b'\nmax_timeouts = 3\n"
+        )
+        assert config.judge.max_timeouts == 1  # today's stop-on-first
+        assert config.builder.max_timeouts == 3
+
+    @pytest.mark.parametrize("value", ["0", "-2", "'two'", "1.5"])
+    def test_a_tolerance_that_cannot_work_is_refused(self, value):
+        with pytest.raises(ValueError, match="max_timeouts"):
+            loads_operator(f"[builder]\nmodel = 'b'\nmax_timeouts = {value}\n")
+
     def test_the_wall_clock_reads_as_a_duration(self):
         assert human_duration(45) == "45s"
         assert human_duration(1800) == "30m"
@@ -221,25 +253,72 @@ class TestRoleReportsRatherThanRaises:
 
 
 class TestLoopRecordsTheOutcome:
-    def test_a_timed_out_builder_stops_the_campaign_with_a_record(self, tmp_path):
+    def test_one_timeout_is_recorded_and_the_campaign_goes_on(self, tmp_path):
         checkpointer = FakeCheckpointer()
-        judge = ScriptedJudge([25.0])
+        judge = ScriptedJudge([25.0, 60.0, 100.0])
         result = _loop(judge, TimingOutBuilder(), checkpointer).run(_ctx(tmp_path))
 
-        assert not result.converged and result.reason == TIMED_OUT
-        assert len(result.iterations) == 1
-        record = result.iterations[-1]
-        assert record.action == TIMED_OUT
+        # the next iteration drives and judges afresh over what the
+        # timed-out call did land, so its feedback is new
+        assert result.converged and result.reason == "converged"
+        assert [r.action for r in result.iterations] == [
+            TIMED_OUT, "built", "converged"
+        ]
+        record = result.iterations[0]
         assert record.timeout == "builder exceeded 3600s"
         # the score the judge did give is kept, not replaced by a zero
         assert record.score == 25.0
         # and the builder's partial work is committed, not abandoned
-        assert checkpointer.labels == ["auto: iteration 1 timed out (25.0%)"]
+        assert checkpointer.labels[0] == "auto: iteration 1 timed out (25.0%)"
         assert record.changed_files == ["app.py"]
+
+    def test_two_consecutive_timeouts_of_one_role_end_the_campaign(self, tmp_path):
+        judge = ScriptedJudge([25.0, 25.0, 25.0])
+        result = _loop(judge, TimingOutBuilder(timeout_on=(1, 2))).run(
+            _ctx(tmp_path)
+        )
+        assert not result.converged and result.reason == TIMED_OUT
+        assert [r.action for r in result.iterations] == [TIMED_OUT, TIMED_OUT]
+
+    def test_a_completed_call_resets_the_run(self, tmp_path):
+        judge = ScriptedJudge([10.0, 20.0, 30.0, 40.0])
+        result = _loop(
+            judge,
+            TimingOutBuilder(timeout_on=(1, 3)),
+            policy=LoopPolicy(max_iterations=4),
+        ).run(_ctx(tmp_path))
+        # two timeouts, but not consecutive ones: the campaign runs out
+        # of iterations rather than out of tolerance
+        assert result.reason == "exhausted"
+        assert [r.action for r in result.iterations] == [
+            TIMED_OUT, "built", TIMED_OUT, "built"
+        ]
+
+    def test_consecutive_is_per_role(self, tmp_path):
+        # a judge timeout then a builder timeout is one each, not two
+        result = _loop(
+            ScriptedJudge([25.0, 25.0], timeout_on=(1,)),
+            TimingOutBuilder(timeout_on=(1,)),
+            policy=LoopPolicy(max_iterations=3),
+        ).run(_ctx(tmp_path))
+        assert result.reason == "exhausted"
+        assert [r.action for r in result.iterations] == [
+            TIMED_OUT, TIMED_OUT, "built"
+        ]
+
+    def test_stopping_on_the_first_timeout_is_the_operators_to_ask_for(
+        self, tmp_path
+    ):
+        result = _loop(
+            ScriptedJudge([25.0]), TimingOutBuilder(tolerance=1)
+        ).run(_ctx(tmp_path))
+        assert result.reason == TIMED_OUT
+        assert len(result.iterations) == 1
 
     def test_a_timed_out_judge_records_no_score(self, tmp_path):
         result = _loop(
-            ScriptedJudge([], timeout_on=1), TimingOutBuilder(timeout_on=99)
+            ScriptedJudge([], timeout_on=(1, 2), tolerance=2),
+            TimingOutBuilder(timeout_on=()),
         ).run(_ctx(tmp_path))
 
         assert result.reason == TIMED_OUT
@@ -247,15 +326,9 @@ class TestLoopRecordsTheOutcome:
         assert record.score is None  # a missing score is not a zero
         assert record.timeout == "judge exceeded 1800s"
 
-    def test_iterations_before_the_timeout_are_kept(self, tmp_path):
-        judge = ScriptedJudge([10.0, 20.0])
-        result = _loop(judge, TimingOutBuilder(timeout_on=2)).run(_ctx(tmp_path))
-        assert [r.action for r in result.iterations] == ["built", TIMED_OUT]
-        assert [r.score for r in result.iterations] == [10.0, 20.0]
-
     def test_the_timeout_reaches_iteration_memory(self, tmp_path):
         ctx = _ctx(tmp_path)
-        _loop(ScriptedJudge([25.0]), TimingOutBuilder()).run(ctx)
+        _loop(ScriptedJudge([25.0]), TimingOutBuilder(tolerance=1)).run(ctx)
         text = (ctx.state_dir / "builder-log.md").read_text()
         assert "timeout: builder exceeded 3600s" in text
 
@@ -266,7 +339,9 @@ class TestLoopRecordsTheOutcome:
 
     def test_an_unscored_timeout_writes_no_score_line(self, tmp_path):
         ctx = _ctx(tmp_path)
-        _loop(ScriptedJudge([], timeout_on=1), TimingOutBuilder()).run(ctx)
+        _loop(
+            ScriptedJudge([], timeout_on=(1,), tolerance=1), TimingOutBuilder()
+        ).run(ctx)
         text = (ctx.state_dir / "builder-log.md").read_text()
         assert "score:" not in text
 
@@ -279,20 +354,75 @@ class TestLoopRecordsTheOutcome:
                 raise subprocess.CalledProcessError(1, "git commit")
 
         result = _loop(
-            ScriptedJudge([25.0]), TimingOutBuilder(), BrokenCheckpointer()
+            ScriptedJudge([25.0]),
+            TimingOutBuilder(tolerance=1),
+            BrokenCheckpointer(),
         ).run(_ctx(tmp_path))
         assert result.reason == TIMED_OUT
         assert result.iterations[-1].checkpoint == ""
 
 
-class TestTheOperatorCanSeeIt:
-    def test_status_reports_a_timed_out_campaign_as_stopped(self, tmp_path):
-        ctx = _ctx(tmp_path)
-        _loop(ScriptedJudge([25.0]), TimingOutBuilder()).run(ctx)
+class TestTheBuilderIsTold:
+    def test_the_next_call_is_told_it_ran_out_of_time(self, tmp_path):
+        builder = TimingOutBuilder()
+        _loop(ScriptedJudge([25.0, 60.0, 100.0]), builder).run(_ctx(tmp_path))
 
-        bundle = assemble_status(ctx.adapter, ctx.state_dir, now=NOW)
+        first, second, *_ = builder.feedback
+        assert "ran out of time" not in first
+        # which role, what the limit was, what survived, what to do
+        assert "ran out of time" in second
+        assert "3600s" in second and "app.py" in second
+        assert "Take on less" in second
+        # and the judge's own prose is still there, beneath it
+        assert "try harder" in second
+
+    def test_it_is_said_once_not_carried_forward(self, tmp_path):
+        builder = TimingOutBuilder()
+        _loop(
+            ScriptedJudge([10.0, 20.0, 30.0, 40.0]),
+            builder,
+            policy=LoopPolicy(max_iterations=4),
+        ).run(_ctx(tmp_path))
+        assert ["ran out of time" in f for f in builder.feedback] == [
+            False, True, False, False
+        ]
+
+    def test_a_judge_timeout_is_not_blamed_on_the_builder(self, tmp_path):
+        builder = TimingOutBuilder(timeout_on=())
+        _loop(
+            ScriptedJudge([25.0, 60.0], timeout_on=(1,)),
+            builder,
+            policy=LoopPolicy(max_iterations=3),
+        ).run(_ctx(tmp_path))
+        # the builder neither caused it nor can act on it
+        assert all("ran out of time" not in f for f in builder.feedback)
+
+
+class TestTheOperatorCanSeeIt:
+    def test_status_reports_an_ended_campaign_as_stopped(self, tmp_path):
+        ctx = _ctx(tmp_path)
+        _loop(ScriptedJudge([25.0]), TimingOutBuilder(tolerance=1)).run(ctx)
+
+        bundle = assemble_status(ctx.adapter, ctx.state_dir, now=datetime.now())
         [scenario] = bundle["scenarios"]
-        # not "running": the loop returned, however recently it moved
+        # not "running": the loop recorded that it had returned
         assert scenario["state"] == "stopped"
         assert scenario["timed_out"] == "builder exceeded 3600s"
+        assert scenario["timeouts"] == 1
         assert scenario["trajectory"] == [25.0]
+
+    def test_a_tolerated_timeout_mid_campaign_still_reads_running(self, tmp_path):
+        ctx = _ctx(tmp_path)
+        _loop(ScriptedJudge([25.0]), TimingOutBuilder(tolerance=1)).run(ctx)
+        # the same state as a loop that is still working: the campaign
+        # was declared, one iteration timed out, nothing has concluded
+        marker = ctx.state_dir / "loop" / ctx.invocation / CAMPAIGN_FILENAME
+        declared = json.loads(marker.read_text())
+        for key in ("ended_at", "reason", "iterations"):
+            declared.pop(key, None)
+        marker.write_text(json.dumps(declared))
+
+        bundle = assemble_status(ctx.adapter, ctx.state_dir, now=datetime.now())
+        [scenario] = bundle["scenarios"]
+        assert scenario["state"] == "running"
+        assert scenario["timed_out"] == "builder exceeded 3600s"

@@ -546,11 +546,21 @@ def _cmd_auto(args) -> int:
 
         # the wall clocks are a spend cap and a stopping condition, so
         # they are stated before the first call rather than discovered
-        # when one fires
+        # when one fires — including the ceiling they imply, since a
+        # tolerated timeout means a campaign can spend more than one
         print(
             f"limits: {policy.max_iterations} iteration(s) · judge "
-            f"{human_duration(judge.timeout)}/call · builder "
-            f"{human_duration(builder.timeout)}/call"
+            f"{human_duration(judge.timeout)}/call, "
+            f"{operator.judge.max_timeouts} consecutive timeout(s) ends it · "
+            f"builder {human_duration(builder.timeout)}/call, "
+            f"{operator.builder.max_timeouts} consecutive timeout(s) ends it"
+        )
+        print(
+            "ceiling: "
+            + human_duration(
+                policy.max_iterations * (judge.timeout + builder.timeout)
+            )
+            + " of agent wall clock"
         )
     elif hook_mode:
         policy = LoopPolicy(
@@ -626,9 +636,11 @@ def _cmd_auto(args) -> int:
     )
     if result.reason == TIMED_OUT:
         print(
-            "the campaign stopped on a timeout: the work it had done is "
-            "checkpointed, and `darkroom status` names the iteration. Raise "
-            "the role's timeout in the operator config before relaunching."
+            "the campaign stopped on consecutive timeouts of one role: the "
+            "work it had done is checkpointed, and `darkroom status` names "
+            "the iterations. The work per call does not fit the clock — "
+            "raise that role's timeout in the operator config, or narrow "
+            "the scenario, before relaunching."
         )
     return 0 if result.converged else 1
 

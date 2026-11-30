@@ -19,7 +19,9 @@ further sources are read, both the loop's own: the invocation directory
 proves a campaign exists before it has produced anything, and each
 ``evaluation-N.json`` in it proves an iteration was scored before the
 build that follows it is recorded. Neither invents a score — an
-unscored iteration is reported with none.
+unscored iteration is reported with none. The loop also records its own
+ending there, so a campaign that has just stopped says so instead of
+reading as running until its last activity goes stale.
 """
 
 from __future__ import annotations
@@ -144,10 +146,12 @@ def _invocation(sub: Path) -> dict:
     scenario = declared.get("scenario")
     if not isinstance(scenario, str):
         scenario = _invocation_scenario(sub, evaluations)
+    concluded = declared.get("reason") if declared.get("ended_at") else None
     return {
         "scenario": scenario,
         "started_at": _invocation_started_at(sub, declared.get("started_at")),
         "evaluations": evaluations,
+        "concluded": concluded if isinstance(concluded, str) else None,
     }
 
 
@@ -179,7 +183,7 @@ def _judged_iterations(
 
 def _with_loop_directories(
     campaigns: dict[str, list[dict]], iterations: list[dict], loop_dir: Path
-) -> dict[str, list[dict]]:
+) -> tuple[dict[str, list[dict]], dict[str, str]]:
     """Add what the loop directory knows and iteration memory does not.
 
     Two gaps, both of them windows in which a live campaign reads as a
@@ -195,9 +199,13 @@ def _with_loop_directories(
     every campaign in it, and a three-day-old entry for this scenario is
     not this run. A directory no logged iteration post-dates is a
     campaign the log has not reached.
+
+    Returns the campaigns and, for those whose loop recorded its own
+    ending, the reason it gave.
     """
+    concluded: dict[str, str] = {}
     if not loop_dir.is_dir():
-        return campaigns
+        return campaigns, concluded
     logged = [at for at in (_parse_at(e.get("at")) for e in iterations) if at]
     for sub in sorted(p for p in loop_dir.glob("*") if p.is_dir()):
         invocation = _invocation(sub)
@@ -205,6 +213,8 @@ def _with_loop_directories(
         remembered = [at for at in logged if started is None or at >= started]
         if not remembered:
             campaigns[name or ""] = _campaign_from(invocation, name or "")
+            if invocation["concluded"]:
+                concluded[name or ""] = invocation["concluded"]
             continue
         if name is None:
             continue  # nothing says which campaign to credit; say nothing
@@ -223,7 +233,9 @@ def _with_loop_directories(
                 best=max(scores) if scores else None,
             )
         )
-    return campaigns
+        if invocation["concluded"]:
+            concluded[name] = invocation["concluded"]
+    return campaigns, concluded
 
 
 def _campaign_from(invocation: dict, name: str) -> list[dict]:
@@ -268,19 +280,23 @@ def _campaign_state(
     stale_after: float,
     blocked: bool,
     max_iterations: int | None,
+    concluded: str | None = None,
 ) -> tuple[str, float | None]:
+    """``concluded`` is the reason the loop recorded on its way out, when
+    it got to record one. A timed-out *iteration* is not a stopped
+    campaign — the loop tolerates a run of one and keeps going — so only
+    a conclusion settles it early; without one the recency rule stands,
+    which is the conservative answer when a run died unannounced."""
     last = campaign[-1]
     at = _parse_at(last.get("at"))
     age = (now - at).total_seconds() if at is not None else None
     if last.get("action") == "converged":
         return "converged", age
-    if last.get("action") == TIMED_OUT:
-        # the loop returned on this iteration, so the campaign is not
-        # running however recently it last moved
-        return "stopped", age
     if blocked:
         return "blocked", age
-    if age is not None and age <= stale_after:
+    if concluded == TIMED_OUT:
+        return "stopped", age
+    if concluded is None and age is not None and age <= stale_after:
         return "running", age
     if max_iterations is not None and len(campaign) >= max_iterations:
         return "exhausted", age
@@ -387,7 +403,9 @@ def assemble_status(
     iterations = (
         _parse_builder_log(builder_log.read_text()) if builder_log.exists() else []
     )
-    campaigns = _with_loop_directories(_campaigns(iterations), iterations, loop_dir)
+    campaigns, concluded = _with_loop_directories(
+        _campaigns(iterations), iterations, loop_dir
+    )
     if scenario is not None:
         campaigns = {k: v for k, v in campaigns.items() if k == scenario}
 
@@ -435,6 +453,7 @@ def assemble_status(
             stale_after=stale_after,
             blocked=(name == blocked_scenario),
             max_iterations=max_iterations,
+            concluded=concluded.get(name),
         )
         latest = _latest_evaluation_for(evaluations, name)
         failing = (
@@ -447,6 +466,9 @@ def assemble_status(
             for dial in entry.get("escalation", []):
                 if dial not in dials:
                     dials.append(dial)
+        # a tolerated timeout is not the last word on a campaign, so the
+        # run of them is reported rather than only the final entry
+        timeouts = [e["timeout"] for e in campaign if e.get("timeout")]
         scenarios.append(
             {
                 "scenario": name,
@@ -460,7 +482,8 @@ def assemble_status(
                 "seconds_since_activity": None if age is None else round(age),
                 "escalation": dials,
                 "blocker_raised": any(e.get("blocker") for e in campaign),
-                "timed_out": campaign[-1].get("timeout"),
+                "timed_out": timeouts[-1] if timeouts else None,
+                "timeouts": len(timeouts),
                 "failing": failing if state != "converged" else [],
                 "gate": gates.get(name),
                 "campaign_spend_usd": campaign_spend.get(name),
@@ -584,7 +607,9 @@ def dumps_status_markdown(bundle: dict) -> str:
             moved = _age(s["seconds_since_activity"])
             detail = f"- {s['scenario']}: {s['state']}, last moved {moved}"
             if s.get("timed_out"):
-                detail += f"; timed out: {s['timed_out']}"
+                detail += (
+                    f"; timed out {s['timeouts']}× (last: {s['timed_out']})"
+                )
             if s["escalation"]:
                 detail += f"; dials: {', '.join(s['escalation'])}"
             if s["failing"]:

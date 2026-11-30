@@ -176,38 +176,61 @@ work survived only because it was still in the working tree.
 Both role implementations (the agents and the shell hooks) now raise a
 timeout the loop understands. The loop records the iteration as
 `timed-out`, commits whatever the builder had written exactly as a
-completed iteration would, and returns. The score the judge did give is
-kept; a judge that timed out never answered, so that iteration carries
-no score at all rather than a zero. The call is still metered —
+completed iteration would, and carries on. The score the judge did give
+is kept; a judge that timed out never answered, so that iteration
+carries no score at all rather than a zero. The call is still metered —
 killed mid-flight it emits no usage summary, so the record is *partial*:
 the spend is unknown, which is not the same as zero. That is the honest
 report and also a real limit of this fix.
 
-**It stops rather than continuing, and that is a judgment call.** The
-argument for continuing is that a timeout need not be systematic.
-Against it: the next iteration would re-prompt the same role, at the
-same limit, with feedback it has already seen, so the likeliest outcome
-is a second full wall clock spent for nothing — and the first thing an
-operator will want to change is the limit, which lives in a config the
-loop read at launch. Stopping with a readable state costs one
-relaunch; continuing costs up to `max_iterations` builder calls to
-learn the same fact. Worth naming: a builder that stalls can now end a
-campaign, which is the stop button the blocker channel deliberately
-withholds. The invariant it is held to still holds — a builder-writable
-signal may only *reduce* what is spent on the builder — but the
-asymmetry is deliberate rather than overlooked: a blocker is a claim
-the builder makes, a timeout is a limit the operator set.
+**The timeout is fed back, because it is information.** The next
+builder call is told, in the same feedback it already reads: which
+limit was hit, what was committed as a checkpoint when the clock ran
+out, and the instruction that follows — take on less in one pass,
+finish it, leave the rest to the next iteration. The loop is the only
+party that knows and the builder is the only one that can act on it, so
+discarding it was the larger loss. It reaches a hook builder and an
+agent builder alike with no change to either contract, and it carries
+no scores. A judge timeout is not fed back: the builder neither caused
+it nor can do anything about it.
 
-**The limit is configurable, per role**, as `timeout` in `[judge]` and
-`[builder]` of `operator.toml` — a judge reads evidence and writes a
-verdict, a builder reads a codebase and edits it, so one number for
-both was never right. Defaults are the previous hard-coded values (1800
-and 3600), so nothing changes for a config that does not mention it. A
-non-positive or non-numeric value is refused at load rather than
-accepted: `timeout = 0` would kill every call the instant it started,
-and the failure would read as an agent that cannot work. The limits are
-printed at launch and before every call, because an operator watching a
-run otherwise has no way to know how long the engine will wait.
+**One timeout is not a verdict; a run of them is.** The campaign ends
+on `max_timeouts` *consecutive* timeouts of the same role — default 2,
+per role, and a completed call by that role clears the count. The
+reason to continue is that each iteration drives and judges afresh
+*before* it builds, so iteration N+1's feedback is generated from a new
+run over whatever the cut-off call did land: it is not the same
+feedback, and it is usually shorter. The field case is the argument —
+that builder had taken a scenario from 9 of 20 steps green to 18, so
+the next iteration opens with two failures to describe instead of
+eleven, which is a short iteration very likely to converge. Ending the
+campaign there would have handed a human the job of recovering work the
+loop was about to finish. It also sits badly with 0.23.0's `--all-steps`,
+which deliberately front-loads work so the builder sees every unmet
+expectation at once: that makes iterations bigger and timeouts *more*
+likely, so stop-on-first is the policy least compatible with the change
+before it. An operator who wants stop-on-first sets `max_timeouts = 1`.
+
+This also keeps the blocker channel's invariant whole rather than
+leaning on a distinction to excuse it. Builder behavior alone cannot
+halt a campaign: a blocker never halts one, and a builder that stalls
+spends a limit, is told, and is asked to do less. What ends a run is a
+*persistent* mismatch between the work per call and the clock, which is
+a fact about the configuration and not a signal the builder can send.
+
+**The limits are configurable, per role**, as `timeout` and
+`max_timeouts` in `[judge]` and `[builder]` of `operator.toml` — a
+judge reads evidence and writes a verdict, a builder reads a codebase
+and edits it, so one number for both was never right. Timeout defaults
+are the previous hard-coded values (1800 and 3600), so nothing changes
+for a config that does not mention them. A non-positive or non-numeric
+value is refused at load rather than accepted: `timeout = 0` would kill
+every call the instant it started, and the failure would read as an
+agent that cannot work. `auto` prints both limits at launch, the
+ceiling they imply with `max_iterations`, and each call's own clock
+before it starts — because a tolerated timeout means a campaign can
+spend more than one of them, and an operator watching a run should be
+able to read the worst case rather than discover it.
 
 **`darkroom status` no longer reports no campaign while one is
 running** (#148). The iteration list was built from
@@ -243,9 +266,17 @@ stance: it claims the run exists, not that it is going well. Which
 campaign a directory belongs to is settled by time rather than by name,
 because iteration memory is one append-only file that outlives every
 campaign in it — the stale entry in the field report was three days old
-and for the same scenario. A timed-out campaign reads `stopped`, not
-`running`, with the reason: the loop returned, however recently it last
-moved.
+and for the same scenario.
+
+The loop also records its own ending in that directory, with the reason,
+so a campaign that has just stopped says so instead of reading as
+running until its last activity goes stale — the same wrong answer in
+the other direction. A *timed-out iteration* is deliberately not read as
+a stopped campaign, since the loop tolerates a run of one and keeps
+going; the report names the timeouts a campaign has had and the latest
+one's reason. When a run dies without recording anything, the existing
+recency rule is still what answers, which is the conservative stance
+this module already took.
 
 The suggested fix in #148 held up with one correction worth recording.
 "A campaign exists when its loop directory exists" is right, but the
