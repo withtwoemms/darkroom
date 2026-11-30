@@ -122,7 +122,7 @@ def _surface_findings(scenario: str, script: dict, spec: Path | None) -> list[Au
 
 
 def _geometry_findings(scenario: str, script: dict) -> list[AuditFinding]:
-    """Geometric expectations (drive-scripts 1.9) need a live page to
+    """Geometric expectations (drive-scripts 1.9, 1.10) need a live page to
     measure. On an http or command step the engine refuses them at the
     step, which costs a run to learn; naming them here costs nothing.
     A property of the exposure alone, so it is checked per script rather

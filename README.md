@@ -223,9 +223,11 @@ waits, container failure injection, and real browser interaction
 (`goto`/`click`/`fill`/`screenshot`, with viewport control and
 headless passkey ceremonies via a virtual authenticator). Browser
 expectations assert what a page says and, opt-in, where things are:
-`no_page_overflow`, `within_viewport`, `nothing_clipped`, and
-`no_overlap` measure the live layout, so a button rendered on top of
-a heading fails a step instead of passing every content check. A failing
+`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`,
+`min_gap`, and `max_lines` measure the live layout, so a button rendered
+on top of a heading — or merely crowding it — fails a step instead of
+passing every content check, and every screenshot step records what it
+measured as evidence whether or not anything was asserted. A failing
 scenario keeps its evidence: a failing scenario is still judgeable,
 which is the point.
 

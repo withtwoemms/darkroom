@@ -1,6 +1,6 @@
 # Drive Scripts
 
-**Format:** TOML · **Schema version:** 1.9 · **File:** the exposure of a
+**Format:** TOML · **Schema version:** 1.10 · **File:** the exposure of a
 [proof](proofs.md), `proofs/<scenario>/exposure.toml`.
 
 > **The standalone `.drive.toml` file is retired since darkroom 0.21.**
@@ -38,7 +38,7 @@ reveal criteria or scoring is misauthored.
 | `scenario` | string | yes | the scenario this script exercises |
 | `[serve]` | table | no | variables substituted into the adapter's serve command / container env |
 | `record` *(1.2)* | boolean (default false) | no | browser scenarios only: record a screencast of the whole scenario, registered as one `video` evidence item (step `screencast`) at teardown |
-| `[browser]` *(1.3)* | table | no | browser-session options: `viewport = { width, height }` sizes the page (phone-width criteria); `webauthn = true` attaches a virtual authenticator (platform, user-verifying, presence auto-simulated) so passkey flows run headlessly — the scenario's `{base_url}` then addresses the server as `localhost`, since WebAuthn rejects IP origins; `prf` *(1.6, default true)* gives that authenticator the WebAuthn PRF extension so a ceremony can return per-salt secrets, and `prf = false` models an authenticator without it; `push` *(1.8)* stubs the Push API (below) |
+| `[browser]` *(1.3)* | table | no | browser-session options: `viewport = { width, height }` sizes the page (phone-width criteria); `webauthn = true` attaches a virtual authenticator (platform, user-verifying, presence auto-simulated) so passkey flows run headlessly — the scenario's `{base_url}` then addresses the server as `localhost`, since WebAuthn rejects IP origins; `prf` *(1.6, default true)* gives that authenticator the WebAuthn PRF extension so a ceremony can return per-salt secrets, and `prf = false` models an authenticator without it; `push` *(1.8)* stubs the Push API (below); `geometry` *(1.10)* sets the geometry survey's reach — `true` (default) surveys every `screenshot` step, `"all"` every browser step, `false` none |
 | `[[step]]` | array of tables | yes | the steps, executed in order |
 
 Every step carries:
@@ -265,10 +265,12 @@ An `expect` table may check:
 | `within_viewport` *(1.9)* | browser steps | every element matching the selector lies inside the viewport's width and the document's height |
 | `nothing_clipped` *(1.9)* | browser steps | every element matching the selector lies inside the padding box of its nearest clipping ancestor |
 | `no_overlap` *(1.9)* | browser steps | no two elements matching the selector intersect by more than 1px on both axes |
+| `min_gap` *(1.10)* | browser steps | no two elements matching the selector come within `px` of each other |
+| `max_lines` *(1.10)* | browser steps | a matching element's rendered text occupies no more than `lines` line boxes |
 
 ### Geometric expectations *(since 1.9)*
 
-The four keys above assert **where** things are; every other key
+The six keys above assert **where** things are; every other key
 asserts what the page *says*. The distinction is the point: overlap is
 a fact, legibility is a judgment. A button rendered on top of a
 heading passes `selector_visible` and `body_contains` and every other
@@ -287,7 +289,7 @@ Each check carries a **1px tolerance** throughout, so subpixel layout
 rounding is not a defect. Exact semantics:
 
 - **`no_page_overflow = true`** — `scrollWidth <= innerWidth + 1` on
-  the document element. The weakest of the four and worth having
+  the document element. The weakest of the set and worth having
   because it is free: flex and grid shrink rather than overflow, so a
   page can be badly broken with nothing here to see.
   (`no_page_overflow = false` asks for nothing.)
@@ -311,17 +313,62 @@ rounding is not a defect. Exact semantics:
   matches, no two border boxes intersect by more than 1px on **both**
   axes. Adjacent cells that merely touch pass; stacked rows sharing a
   column of x and no y pass.
+- **`min_gap = { selector = "<selector>", px = N }`** *(1.10)* — no two
+  of the matching border boxes come within N pixels of each other. The
+  **separation of a pair is the larger of its two axis gaps**: boxes side
+  by side are separated by the gutter between them even though they share
+  a band of y, stacked boxes by the gutter above and below even though
+  they share a band of x, and a diagonal pair by whichever gutter is
+  wider. One clear channel of whitespace is what makes two boxes read as
+  two things; taking the *smaller* gap would demand a vertical gutter from
+  everything laid out in a row, which fires on every layout there is. A
+  pair that intersects has a negative separation and fails too, reported
+  as the *smaller* of its two overlaps — how far the pair is from being
+  apart at all, rather than how deep the collision runs at its worst. So
+  `no_overlap` is exactly the `px = 0` case of this measure and `min_gap`
+  is the same family with the threshold moved off zero — `px` itself must
+  be positive, since the zero case is spelled `no_overlap`. The 1px
+  tolerance applies to the shortfall, so a 7.5px gap against `px = 8` is
+  rounding rather than a defect. There is no default for `px`: 8 rather
+  than 4 is a house style this project does not have, and the number is
+  the whole claim.
+- **`max_lines = { selector = "<selector>", lines = N }`** *(1.10)* —
+  each matching element's rendered text occupies at most N line boxes.
+  Counted from `Range.getClientRects()` over the element's contents,
+  which yields a rect per rendered text fragment; rects are grouped into
+  lines by vertical overlap (a rect joins a line when it shares more than
+  half its height with it). Dividing height by line-height would be
+  cheaper and wrong — it reads padding, borders and a tall inline image
+  as text lines. An element with **no text** is a failure, not a pass:
+  "this value fits on one line" is a claim about nothing when the selector
+  names a wrapper the text does not live in. Name the element that holds
+  the value, not its container.
 
-`no_overlap` is **targeted, not global**, and there is no global form:
-every child overlaps its parent by definition, so a page-wide check
-would be pure noise. The selector is the author naming a set of things
-that genuinely must not collide — `no_overlap = ".page-header > *"`.
+`no_overlap` and `min_gap` are **targeted, not global**, and there is no
+global form: every child overlaps its parent by definition, so a
+page-wide check would be pure noise. The selector is the author naming a
+set of things that genuinely must not collide, or must not crowd —
+`no_overlap = ".page-header > *"`. Both keep parent/child pairs in the
+measurement rather than excusing them, so a selector naming both a card
+and the badge nested inside it fails by construction: name a set of
+siblings.
 
-In all three selector forms, a selector matching **no rendered**
+In all of the selector forms, a selector matching **no rendered**
 element is a **failure**, not a vacuous pass (the same answer
-`selector_visible` gives). Elements with no layout box — `display:
+`selector_visible` gives), and a selector matching **one** element is
+the same failure for the pairwise checks (`no_overlap`, `min_gap`),
+which have no pair to measure. Elements with no layout box — `display:
 none`, zero-sized — are left out of the measurement; there is no
 geometry to assert about them.
+
+**The settling rule.** Every measurement first waits for the document's
+fonts (`document.fonts.ready`, bounded at 1s so a font that never
+arrives cannot hang a run), then polls to the shared ~5s expectation
+deadline, returning the first measurement that satisfies the invariant
+or the last one taken. A web font swap moves every text box on the page,
+so a gap or a line count read mid-swap measures a page that never
+existed — which is why geometry read at 390px and at desktop width is
+repeatable, and why a late reflow is waited for rather than raced.
 
 Asserting geometry without controlling width is half a test: a
 scenario making these claims declares its width with `[browser]
@@ -336,7 +383,12 @@ viewport = { width = 390, height = 844 }
 [[step]]
 name = "the_header_reads_as_one_row"
 kind = "screenshot"
-expect = { no_page_overflow = true, no_overlap = ".page-header > *", nothing_clipped = "[data-amount]" }
+expect = { no_page_overflow = true, no_overlap = ".page-header > *", nothing_clipped = "[data-amount]", min_gap = { selector = ".page-header > *", px = 8 } }
+
+[[step]]
+name = "the_due_date_fits_its_column"
+kind = "screenshot"
+expect = { max_lines = { selector = "td[data-due] time", lines = 1 } }
 ```
 
 The witness records the measurements, not only the verdict:
@@ -344,14 +396,86 @@ The witness records the measurements, not only the verdict:
 ```json
 {"no_overlap": {"selector": ".page-header > *", "matched": 3,
                 "ok": false},
+ "min_gap": {"selector": ".page-header > *", "px": 8, "matched": 3,
+             "closest": "h1#title and button#pay are 0px apart horizontally",
+             "ok": false},
+ "max_lines": {"selector": "td[data-due] time", "lines": 1, "matched": 4,
+               "most_lines": 2, "ok": false},
  "no_page_overflow": {"scroll_width": 420, "inner_width": 390, "ok": true}}
 ```
 
 These are one layer, not the whole claim. Geometry catches a button on
-top of a heading and a cell cut off by its column; it does not catch a
-date that wraps onto two lines inside a column wide enough to hold it.
-That is legibility, and it belongs to a judge reading a screenshot of
-the right page at the right width.
+top of a heading, a heading and a button crowding each other, a cell cut
+off by its column, and a value that wraps when it was required to fit on
+one line. It does not say whether a *permitted* wrap is ugly, which
+column widths read as a table, or whether a page looks finished. That is
+legibility, and it belongs to a judge reading a screenshot of the right
+page at the right width.
+
+### The geometry survey *(since 1.10)*
+
+**Capture broadly, enforce narrowly.** The expectations above are opt-in,
+which is right for enforcement: default-on would re-mean every existing
+gate, and a dependency bump moving a box two pixels would flip a green
+scenario red with no authoring change. But opt-in alone leaves no data on
+how often these would fire on pages nobody considers broken, which is
+exactly what a later default-on decision is waiting on. So every
+`screenshot` step also records a **geometry survey** — the same
+measurements, asserting nothing — as an ordinary `log` item named
+`<step>.geometry`. It can never fail a step; a survey that cannot be
+taken records its error and the step is unaffected.
+
+It is a **summary, not the element tree**. Dumping every box on a real
+page is hundreds of kilobytes per step of numbers no judge will read, and
+the two things the survey is for — false-positive data, and handing the
+judge measurements instead of pixels to infer from — are both better
+served by aggregates plus a handful of named examples. The counts are
+produced by the same verdict functions the expectations use, so *would
+`nothing_clipped` fire here* is answered rather than estimated.
+
+```json
+{"viewport": {"width": 390, "height": 844},
+ "document": {"scroll_width": 390, "height": 1480},
+ "page_overflow": {"ok": true, "detail": ""},
+ "measured": 47, "capped": false,
+ "outside_viewport": {"count": 0, "examples": []},
+ "clipped": {"count": 1, "examples": ["time[12] has 24px off its right cut by td#when"]},
+ "overlapping": {"count": 0, "examples": []},
+ "gaps": {"pairs": 812, "under": {"1": 3, "4": 5, "8": 9, "16": 22},
+          "closest": ["h1#title and button#pay are 0px apart horizontally"]},
+ "lines": {"measured": 31, "wrapping": 2,
+           "examples": ["time[12] renders on 2 lines"]}}
+```
+
+`gaps.under` is the instrument the default-on question needs: how many
+pairs on this page sit under each candidate threshold. The surveyed set
+is a fixed, documented list of text-bearing and interactive elements —
+`h1`–`h6`, `p`, `li`, `th`, `td`, `time`, `label`, `button`, `a`,
+`input`, `select`, `textarea`, `summary`, `[role="button"]` — capped at
+200 elements in document order (`capped` says if the cap bit), with line
+counting on the first 60 of them whose text is 120 characters or shorter
+(a paragraph is meant to wrap; a heading, a cell, a button label is not).
+One `evaluate` per surveyed step, and at most five examples per list.
+
+The survey **excludes pairs where one box contains the other** — nesting
+is how layout works, and counting it would drown the numbers in negative
+gaps that mean nothing. The enforced `min_gap` keeps those pairs on
+purpose: there an author named the set, and a set naming a parent and its
+child is a mistake worth hearing about.
+
+Surveying every browser step rather than only `screenshot` steps was
+considered and declined. A `goto` followed by a `click` and a `fill`
+surveys nearly the same page three more times, for data the screenshot
+step already carries; a screenshot step is the one whose purpose is
+*here is the page, look at it*, and the survey is that moment in numbers
+beside the pixels. `[browser] geometry = "all"` asks for every browser
+step anyway (the reflow a click caused), and `= false` turns surveys off.
+
+The survey is taken **after** the step's expectations settle, so it
+records the page the expectations were measured against. On a
+`screenshot` step whose page was still laying out when it was
+photographed, the survey therefore describes the settled page rather
+than the image.
 
 ### Expectation witnesses *(since 1.4)*
 
@@ -365,9 +489,11 @@ and what it found, as a `log` item named `<step>.expect`:
 
 `status` and `exit_code` record the actual value; `title`, `url`, and
 `location` the actual string; `body_contains` and `selector_visible`
-a boolean; the geometric keys *(1.9)* a table of what was measured
-(the selector, how many elements it matched, the widths involved) with
-its own `ok`.
+a boolean; the geometric keys *(1.9, 1.10)* a table of what was measured
+(the selector, how many elements it matched, the widths involved, the
+tightest pair, the highest line count) with its own `ok`. A browser step
+that is surveyed *(1.10)* also records a separate `<step>.geometry` log
+item, which is evidence rather than a check and has no `ok`.
 An enforced check the judge cannot see is not evidence — before 1.4,
 a `goto` whose `expect` required a selector gated the run but left
 nothing in the record, so a rubric could not cite it. Since 1.4 such
@@ -417,7 +543,7 @@ browser step kinds and three browser expectation keys; `1.2` added
 the `record` flag; `1.3` added the `[browser]` session table
 (viewport, webauthn), literal-brace escapes, and bounded waiting
 (~5s) on all page-settling browser expectations (`title_contains`,
-`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step — each additive, per the shared
+`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — each additive, per the shared
 policy, so every earlier script remains valid. New step
 kinds, fields, or expectation keys arrive as minor bumps; consumers
 (engines) MUST refuse unknown step kinds loudly rather than skip
@@ -459,6 +585,10 @@ expect = { status = 200, body_contains = "first" }
   has no live page, and MUST NOT skip it: a skipped expectation is a
   vacuous pass. Geometric checks are opt-in — an engine MUST NOT apply
   one to a step that did not ask for it.
+- The geometry survey *(1.10)* MUST NOT affect a step's outcome: it is
+  evidence, and an engine that cannot take it MUST record that and carry
+  on. It MUST be bounded (a fixed selector set, a capped element count)
+  so that recording it costs the same on any page.
 - Private keys generated by `keygen` MUST NOT be written to evidence,
   logs, or the context's exported values. The push stub's private half
   is the stated exception — it is exported as `{push.private}` so the

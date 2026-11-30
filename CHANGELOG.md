@@ -96,6 +96,69 @@ content scrolled out of a scrolling pane reads as clipped — true to "cut
 off right now", but it means the selector should name what should be
 showing.
 
+Geometry gains the two signals those four could not give, and starts
+recording what it measures whether or not anything was asserted.
+**Drive-scripts schema 1.9 → 1.10**, additive again.
+
+`min_gap = { selector = "...", px = N }` is the assertion both crowding
+defects needed: *these must not touch*, which is a different claim from
+*these must not intersect*. It is the same measure with the threshold
+moved, so `no_overlap` is exactly its `px = 0` case and the two are one
+family rather than two ideas. A pair's separation is the larger of its two
+axis gaps; [drive-scripts.md](docs/spec/drive-scripts.md) says why, since
+that rule is the whole of what the key means. There is no default for `px`
+— the number is the claim.
+
+`max_lines = { selector = "...", lines = N }` counts line boxes, grouping
+the rects `Range.getClientRects()` returns so a line holding two inline
+spans is still one line. An element with no text **fails**: "this value
+fits on one line" is a claim about nothing when the selector names a
+wrapper the text does not live in.
+
+**Behavior change worth checking before upgrading:** a selector matching a
+single element now fails the pairwise checks, `no_overlap` included, where
+1.9 passed it vacuously. An exposure asserting `no_overlap` against a
+selector that happens to match one element will go red.
+
+**Capture broadly, enforce narrowly.** Enforcement stays opt-in, but
+opt-in alone gathers no evidence about how often these fire on pages
+nobody considers broken — which is what the default-on decision is waiting
+on. So every `screenshot` step now records a geometry survey as ordinary
+log evidence (`<step>.geometry`): viewport and document extent, what was
+measured, the counts the checks would report, the tightest pairs, how many
+pairs sit under each candidate threshold, and how many elements wrap. It
+asserts nothing and cannot fail a step. A summary rather than the element
+tree, bounded to one `evaluate` over a fixed selector set so it costs the
+same on any page. `[browser] geometry = "all"` surveys every browser step;
+`= false` turns it off.
+
+It found something immediately: the relay example's own page, which nobody
+considers broken, reports one pair under 8px — a default-styled `<input>`
+flush against its submit button. That is the argument for opt-in, in
+numbers.
+
+Every geometric measurement now waits for `document.fonts.ready` (bounded
+at 1s) before polling to the expectation deadline. A font swap moves every
+text box on the page, so a gap read mid-swap measures a page that never
+existed — and that is the likeliest explanation for the one screenshot in
+this history that showed a collision the boxes denied.
+
+Negative fixtures are half the tests here, because a check that cries wolf
+on a modal gets switched off and then protects nothing: an intentional
+overlay, a nested badge, a carousel parked outside its pane, and a control
+below the fold all pass the assertions an author would write about them.
+
+What this does not do. Nothing aggregates surveys across runs, so the
+default-on decision still waits on someone reading records. `min_gap`
+keeps parent/child pairs, so a selector naming a card and the badge inside
+it fails by construction — documented, not solved. Occlusion is absent,
+and the one case that would have motivated it could not be reproduced as
+one. Contrast, reading order and whether a control is big enough for a
+thumb remain outside. And the claim underneath all of this — that geometry
+is specification a builder converges against rather than a regression net
+— is still untested: no defect has been put in front of the loop and
+watched get fixed because the geometry failed.
+
 ## [0.24.0] - 2026-11-28
 
 ### Added
