@@ -106,7 +106,12 @@ MUST NOT be implemented.
 ## Execution semantics
 
 - Hooks run via `sh -c` in the project root, non-interactively, under
-  operator-configured timeouts.
+  operator-configured timeouts. Reaching a timeout is an iteration
+  *outcome*, not an engine fault: the loop records the iteration as
+  `timed-out`, keeps whatever the role produced, and stops. Note the
+  asymmetry with the blocker channel above — a blocker never halts a
+  run because it is a claim the builder *makes*, while a timeout is a
+  limit the operator *set*.
 - Hook stdout/stderr are captured, not inherited — a hook
   communicates through its contract files, not its output stream.
 - Contract files live under operator-side state, one set per

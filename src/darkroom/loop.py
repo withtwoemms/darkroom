@@ -20,6 +20,7 @@ never read from the tenant's ``darkroom.toml``.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +34,37 @@ class LoopError(Exception):
     pass
 
 
+class AgentTimeout(Exception):
+    """A role's agent ran past the wall clock it was given.
+
+    Raised by the role implementations rather than letting
+    ``subprocess.TimeoutExpired`` escape, because a timeout is an
+    *outcome* of an iteration and not a defect in the engine: the loop
+    records it, keeps the work, and stops with a readable reason. The
+    partial stdout and elapsed time travel with it so the call can
+    still be metered — spend already incurred is not zero just because
+    the agent was killed.
+    """
+
+    def __init__(
+        self,
+        role: str,
+        timeout: float,
+        stdout: str = "",
+        duration: float = 0.0,
+    ):
+        super().__init__(f"{role} exceeded {timeout:g}s")
+        self.role = role
+        self.timeout = timeout
+        self.stdout = stdout
+        self.duration = duration
+
+
 BLOCKER_FILENAME = "HARNESS-BLOCKER.md"
+CAMPAIGN_FILENAME = "campaign.json"
+# the action recorded for an iteration whose judge or builder ran out of
+# wall clock; a campaign that reaches it stops rather than re-spending
+TIMED_OUT = "timed-out"
 
 
 @dataclass(frozen=True)
@@ -104,20 +135,23 @@ class JudgeReport:
 @dataclass
 class IterationRecord:
     number: int
-    score: float
-    best_score: float
+    # None only when the iteration has no score to report: a judge that
+    # timed out never answered, and a missing score is not a zero
+    score: float | None
+    best_score: float | None
     stagnation: int
     escalation: Escalation
-    action: str  # "converged" | "built" | "reprinted-from-best"
+    action: str  # "converged" | "built" | "reprinted-from-best" | "timed-out"
     checkpoint: str = ""
     changed_files: list[str] = field(default_factory=list)
     blocker_raised: bool = False  # the builder disputed the exam this iteration
+    timeout: str = ""  # which role ran out of wall clock, and at what limit
 
 
 @dataclass
 class ConvergenceResult:
     converged: bool
-    reason: str  # "converged" | "exhausted"
+    reason: str  # "converged" | "exhausted" | "timed-out"
     iterations: list[IterationRecord] = field(default_factory=list)
 
     @property
@@ -151,6 +185,44 @@ class Checkpointer(Protocol):
     def reprint(self, ctx: LoopContext, ref: str) -> None: ...
 
     def changed_files(self, ctx: LoopContext, ref: str) -> list[str]: ...
+
+
+def campaign_dir(ctx: LoopContext) -> Path | None:
+    """Where this invocation's record lives, when the state is known."""
+    if ctx.state_dir is None:
+        return None
+    return Path(ctx.state_dir) / ctx.space / ctx.invocation
+
+
+def declare_campaign(ctx: LoopContext, policy: LoopPolicy) -> None:
+    """Say that a campaign exists before it has produced anything.
+
+    Iteration memory is appended when a build *completes*, so for the
+    whole of iteration 1 nothing on disk named the run — and a report
+    reading only that memory could not tell a live campaign from an
+    idle project. This writes the launch itself: the scenario, the
+    moment, and the cap it will run to. Like metering, it is
+    instrumentation and never fails a run.
+    """
+    directory = campaign_dir(ctx)
+    if directory is None:
+        return
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / CAMPAIGN_FILENAME).write_text(
+            json.dumps(
+                {
+                    "scenario": ctx.scenario or "",
+                    "started_at": datetime.now().isoformat(),
+                    "invocation": ctx.invocation,
+                    "max_iterations": policy.max_iterations,
+                    "target_score": policy.target_score,
+                },
+                indent=2,
+            )
+        )
+    except OSError:
+        pass
 
 
 def score_for(evaluation: Evaluation, scenario: str | None) -> float:
@@ -224,6 +296,7 @@ class ConvergenceLoop:
                 "will not mix them with uncommitted work"
             )
         self._refuse_exam_in_tenant(ctx)
+        declare_campaign(ctx, self.policy)
 
         records: list[IterationRecord] = []
         best_score: float | None = None
@@ -246,10 +319,38 @@ class ConvergenceLoop:
                 )
             return escalation
 
+        def _timed_out(record: IterationRecord) -> ConvergenceResult:
+            """Close the campaign on a timeout: record it, remember it,
+            report it. Continuing would re-prompt the same role at the
+            same limit, so the next iteration's likeliest outcome is
+            another full wall clock spent for no score."""
+            records.append(record)
+            self._remember(ctx, record)
+            if self.on_iteration:
+                self.on_iteration(record)
+            return ConvergenceResult(
+                converged=False, reason=TIMED_OUT, iterations=records
+            )
+
         for number in range(1, self.policy.max_iterations + 1):
             escalation_in = _escalation(stagnation)
             assessment = self.assessor.assess(ctx)
-            report = self.judge.judge(ctx, assessment, escalation_in)
+            try:
+                report = self.judge.judge(ctx, assessment, escalation_in)
+            except AgentTimeout as expired:
+                # nothing was scored, so the iteration carries no score
+                return _timed_out(
+                    IterationRecord(
+                        number=number,
+                        score=None,
+                        best_score=best_score,
+                        stagnation=stagnation,
+                        escalation=escalation_in,
+                        action=TIMED_OUT,
+                        checkpoint=self.checkpointer.current(ctx),
+                        timeout=str(expired),
+                    )
+                )
             score = score_for(report.evaluation, ctx.scenario)
 
             if (
@@ -287,7 +388,24 @@ class ConvergenceLoop:
                 stagnation += 1
 
             escalation_out = _escalation(stagnation)
-            self.builder.build(ctx, report.feedback, escalation_out)
+            try:
+                self.builder.build(ctx, report.feedback, escalation_out)
+            except AgentTimeout as expired:
+                # the builder was killed mid-edit, but whatever it had
+                # already written is in the tree: checkpoint it exactly
+                # as a completed iteration would, so the work survives
+                # and the tree the loop leaves is still clean
+                return _timed_out(
+                    self._timeout_record(
+                        ctx,
+                        number=number,
+                        score=score,
+                        best_score=best_score,
+                        stagnation=stagnation,
+                        escalation=escalation_out,
+                        expired=expired,
+                    )
+                )
             ref = self.checkpointer.checkpoint(
                 ctx, f"auto: iteration {number} ({score:.1f}%)"
             )
@@ -315,6 +433,42 @@ class ConvergenceLoop:
             converged=False, reason="exhausted", iterations=records
         )
 
+    def _timeout_record(
+        self,
+        ctx: LoopContext,
+        *,
+        number: int,
+        score: float,
+        best_score: float | None,
+        stagnation: int,
+        escalation: Escalation,
+        expired: AgentTimeout,
+    ) -> IterationRecord:
+        """The record for a builder that ran out of wall clock, with its
+        partial work committed. A checkpointer that cannot commit must
+        not replace the timeout with a traceback, so the record is still
+        written — without a checkpoint to name."""
+        ref, changed = "", []
+        try:
+            ref = self.checkpointer.checkpoint(
+                ctx, f"auto: iteration {number} timed out ({score:.1f}%)"
+            )
+            changed = self.checkpointer.changed_files(ctx, ref)
+        except Exception:  # noqa: BLE001 - any checkpointer, any failure
+            pass
+        return IterationRecord(
+            number=number,
+            score=score,
+            best_score=best_score,
+            stagnation=stagnation,
+            escalation=escalation,
+            action=TIMED_OUT,
+            checkpoint=ref,
+            changed_files=changed,
+            blocker_raised=any(Path(f).name == BLOCKER_FILENAME for f in changed),
+            timeout=str(expired),
+        )
+
     def _remember(self, ctx: LoopContext, record: IterationRecord) -> None:
         """Append the iteration to builder-log.md — the builder's memory."""
         if ctx.state_dir is None:
@@ -327,10 +481,18 @@ class ConvergenceLoop:
         ]
         if ctx.scenario:
             lines.append(f"scenario: {ctx.scenario}")
-        lines.append(
-            f"score: {record.score:.1f} (best {record.best_score:.1f}) · "
-            f"stagnation: {record.stagnation} · action: {record.action}"
-        )
+        if record.timeout:
+            lines.append(f"timeout: {record.timeout}")
+        if record.score is None:
+            # no score to report: the action alone, so a reader is never
+            # handed a zero the judge did not give
+            lines.append(f"action: {record.action}")
+        else:
+            best = record.best_score if record.best_score is not None else record.score
+            lines.append(
+                f"score: {record.score:.1f} (best {best:.1f}) · "
+                f"stagnation: {record.stagnation} · action: {record.action}"
+            )
         if record.escalation.diagnostic or record.escalation.escalate_model:
             dials = []
             if record.escalation.diagnostic:

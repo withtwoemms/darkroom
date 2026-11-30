@@ -475,7 +475,13 @@ def _cmd_dossier(args) -> int:
 def _cmd_auto(args) -> int:
     from darkroom.adapter import load_adapter
     from darkroom.hooks import CommandBuilder, CommandJudge
-    from darkroom.loop import ConvergenceLoop, LoopContext, LoopError, LoopPolicy
+    from darkroom.loop import (
+        TIMED_OUT,
+        ConvergenceLoop,
+        LoopContext,
+        LoopError,
+        LoopPolicy,
+    )
     from darkroom.roles import AdapterAssessor, GitCheckpointer
 
     adapter_path = _find_adapter_or_error(args.project)
@@ -536,6 +542,16 @@ def _cmd_auto(args) -> int:
             return 2
         judge = AgentJudge(operator.judge, vault)
         builder = AgentBuilder(operator.builder)
+        from darkroom.agents import human_duration
+
+        # the wall clocks are a spend cap and a stopping condition, so
+        # they are stated before the first call rather than discovered
+        # when one fires
+        print(
+            f"limits: {policy.max_iterations} iteration(s) · judge "
+            f"{human_duration(judge.timeout)}/call · builder "
+            f"{human_duration(builder.timeout)}/call"
+        )
     elif hook_mode:
         policy = LoopPolicy(
             max_iterations=args.max_iter,
@@ -553,6 +569,21 @@ def _cmd_auto(args) -> int:
         )
         return 2
 
+    def _report(record) -> None:
+        def _score(value) -> str:
+            return "-" if value is None else f"{value:.1f}"
+
+        line = (
+            f"iteration {record.number}: {_score(record.score)} "
+            f"(best {_score(record.best_score)}) "
+            f"stagnation={record.stagnation} {record.action}"
+        )
+        if record.timeout:
+            line += f" - {record.timeout}"
+        if record.blocker_raised:
+            line += " BLOCKER RAISED - the builder disputes the exam"
+        print(line)
+
     checkpointer = GitCheckpointer()
     loop = ConvergenceLoop(
         policy=policy,
@@ -560,11 +591,7 @@ def _cmd_auto(args) -> int:
         judge=judge,
         builder=builder,
         checkpointer=checkpointer,
-        on_iteration=lambda r: print(
-            f"iteration {r.number}: {r.score:.1f} (best {r.best_score:.1f}) "
-            f"stagnation={r.stagnation} {r.action}"
-            + (" BLOCKER RAISED - the builder disputes the exam" if r.blocker_raised else "")
-        ),
+        on_iteration=_report,
     )
 
     try:
@@ -593,10 +620,16 @@ def _cmd_auto(args) -> int:
             )
 
     print(
-        f"{'CONVERGED' if result.converged else 'EXHAUSTED'} after "
+        f"{result.reason.upper()} after "
         f"{len(result.iterations)} iteration(s), final score "
         f"{result.final_score if result.final_score is not None else '-'}"
     )
+    if result.reason == TIMED_OUT:
+        print(
+            "the campaign stopped on a timeout: the work it had done is "
+            "checkpointed, and `darkroom status` names the iteration. Raise "
+            "the role's timeout in the operator config before relaunching."
+        )
     return 0 if result.converged else 1
 
 

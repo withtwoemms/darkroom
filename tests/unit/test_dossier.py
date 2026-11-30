@@ -110,7 +110,7 @@ class TestAssembleDossier:
     def test_bundle_shape(self, project):
         adapter, state = project
         bundle = assemble_dossier(adapter, state)
-        assert bundle["schema_version"] == "1.2"
+        assert bundle["schema_version"] == "1.3"
         assert bundle["project"] == "press"
         assert len(bundle["iterations"]) == 3
         assert bundle["evaluations"][0]["rubric_version"] == "1"
@@ -171,6 +171,32 @@ class TestAssembleDossier:
         assert bundle["usage"]["totals"]["calls"] == 3
         assert bundle["usage"]["totals"]["cost_usd"] == 0.03
 
+    def test_on_demand_judging_is_in_the_ledger(self, project):
+        # `darkroom judge` meters into state/judge/, not state/loop/: its
+        # spend is the same money, so the totals count it — while the
+        # iteration record stays the loop's alone
+        adapter, state = project
+        judging = state / "judge" / "20260924T110000-cd34"
+        judging.mkdir(parents=True)
+        (judging / "usage.jsonl").write_text(
+            json.dumps({
+                "role": "judge", "iteration": 1, "model": "claude-opus-5",
+                "duration_seconds": 4.0, "recorded_at": "t",
+                "input_tokens": 20, "output_tokens": 8, "cost_usd": 0.59,
+                "partial": False, "scenario": "pay_invoices",
+            }) + "\n"
+        )
+        bundle = assemble_dossier(adapter, state)
+        totals = bundle["usage"]["totals"]
+        assert totals["calls"] == 3
+        assert totals["cost_usd"] == 0.61
+        # the breakdown still separates the campaign's judge from this one
+        assert set(totals["by_role"]) == {"builder", "judge", "judge (on-demand)"}
+        assert totals["by_role"]["judge (on-demand)"]["cost_usd"] == 0.59
+        assert len(bundle["iterations"]) == 3  # no new iteration invented
+        origins = {r["origin"] for r in bundle["usage"]["records"]}
+        assert origins == {"loop", "on-demand"}
+
     def test_checkpoints_from_git(self, project):
         adapter, state = project
         subprocess.run(["git", "init", "-q"], cwd=adapter.root, check=True)
@@ -216,4 +242,4 @@ class TestDossierCli:
         out = tmp_path / "home" / "dossier.json"
         assert main(["dossier", "--format", "json", "--out", str(out)]) == 0
         bundle = json.loads(out.read_text())
-        assert bundle["schema_version"] == "1.2"
+        assert bundle["schema_version"] == "1.3"

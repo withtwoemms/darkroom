@@ -36,7 +36,7 @@ from pathlib import Path
 
 from darkroom.adapter import ProjectAdapter
 from darkroom.evaluation import ORIGIN_ON_DEMAND, Evaluation
-from darkroom.loop import Escalation, LoopContext, LoopError, score_for
+from darkroom.loop import AgentTimeout, Escalation, LoopContext, LoopError, score_for
 from darkroom.operator import OperatorConfig
 from darkroom.roles import verified_assessment
 
@@ -138,6 +138,13 @@ def judge_run(
     judge = AgentJudge(operator.judge, vault, origin=ORIGIN_ON_DEMAND)
     try:
         report = judge.judge(ctx, assessment, Escalation())
+    except AgentTimeout as expired:
+        # no loop to record the outcome here, so it is simply reported:
+        # the call was metered, and the evidence is untouched
+        raise JudgingError(
+            f"the judge ran past its limit ({expired}); raise [judge] timeout "
+            "in the operator config, or judge a smaller scenario"
+        ) from None
     except LoopError as exc:
         raise JudgingError(str(exc)) from None
 

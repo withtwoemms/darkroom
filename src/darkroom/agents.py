@@ -14,6 +14,13 @@ inlined into the prompt; the builder's covers the tenant — never the
 vault. Template substitution is sequential token replacement, so
 literal braces in prompt bodies need no escaping.
 
+Each role runs under a wall clock from its own operator config
+(``[judge] timeout``, ``[builder] timeout``). Reaching it raises
+:class:`darkroom.loop.AgentTimeout` — the call is still metered, with
+no usage summary to parse, and the loop decides what a timed-out
+iteration means. It is announced before every call, so an operator
+watching a run knows how long the engine will wait.
+
 :class:`AgentJudge` is the only judge darkroom ships, and both producers
 of an evaluation go through it: the loop, and ``darkroom judge`` scoring
 evidence already captured. It stamps every evaluation with its
@@ -42,6 +49,7 @@ else:  # pragma: no cover - exercised only on 3.10
 from darkroom.evaluation import ORIGIN_LOOP
 from darkroom.gallery import load_evaluation_lenient
 from darkroom.loop import (
+    AgentTimeout,
     Assessment,
     Escalation,
     JudgeReport,
@@ -193,8 +201,18 @@ def _work_dir(ctx: LoopContext) -> Path:
     return path
 
 
+def human_duration(seconds: float) -> str:
+    """A wall clock an operator can read at a glance."""
+    if seconds < 90:
+        return f"{int(seconds)}s"
+    if seconds < 5400:
+        return f"{int(seconds // 60)}m"
+    return f"{seconds / 3600:.1f}h"
+
+
 def _invoke(
     config: RoleConfig,
+    role: str,
     model: str,
     tools: tuple[str, ...],
     add_dirs: list[Path],
@@ -202,7 +220,12 @@ def _invoke(
     cwd: Path,
     timeout: float,
 ) -> tuple[str, float]:
-    """Run the templated agent command; returns (stdout, duration_seconds)."""
+    """Run the templated agent command; returns (stdout, duration_seconds).
+
+    A run past ``timeout`` raises :class:`AgentTimeout` rather than
+    letting ``subprocess.TimeoutExpired`` escape: the limit is a policy
+    the loop owns the response to, not a crash.
+    """
     command = _substitute(
         config.invoke,
         {
@@ -213,16 +236,83 @@ def _invoke(
         },
     )
     started = time.monotonic()
-    completed = subprocess.run(
-        ["/bin/sh", "-c", command],
-        cwd=cwd,
-        env=agent_environment(),
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            ["/bin/sh", "-c", command],
+            cwd=cwd,
+            env=agent_environment(),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as expired:
+        partial = expired.stdout or b""
+        raise AgentTimeout(
+            role=role,
+            timeout=timeout,
+            stdout=(
+                partial.decode("utf-8", errors="replace")
+                if isinstance(partial, bytes)
+                else str(partial)
+            ),
+            duration=time.monotonic() - started,
+        ) from None
     stdout = completed.stdout.decode("utf-8", errors="replace")
     return stdout, time.monotonic() - started
+
+
+def _metered_invoke(
+    config: RoleConfig,
+    *,
+    role: str,
+    work: Path,
+    iteration: int,
+    model: str,
+    scenario: str,
+    tools: tuple[str, ...],
+    add_dirs: list[Path],
+    prompt_path: Path,
+    cwd: Path,
+    timeout: float,
+) -> tuple[str, float]:
+    """Invoke a role and append its usage record, timeout or not.
+
+    The wall clock is announced before the call, because an operator
+    watching a run otherwise has no way to know how long the engine
+    will wait. A killed call is metered too: its output carries no
+    usage summary, so the record is *partial* — the spend is unknown,
+    which is not the same as zero.
+    """
+    print(
+        f"{role} iteration {iteration} ({model}): running, up to "
+        f"{human_duration(timeout)}",
+        flush=True,
+    )
+    try:
+        stdout, duration = _invoke(
+            config,
+            role=role,
+            model=model,
+            tools=tools,
+            add_dirs=add_dirs,
+            prompt_path=prompt_path,
+            cwd=cwd,
+            timeout=timeout,
+        )
+    except AgentTimeout as expired:
+        record_usage(
+            work,
+            build_record(
+                role, iteration, model, expired.stdout, expired.duration,
+                scenario=scenario,
+            ),
+        )
+        raise
+    record_usage(
+        work,
+        build_record(role, iteration, model, stdout, duration, scenario=scenario),
+    )
+    return stdout, duration
 
 
 # Operator-only credentials that must never reach an agent subprocess.
@@ -314,12 +404,13 @@ class AgentJudge:
         self,
         config: RoleConfig,
         vault: RubricVault,
-        timeout: float = 1800,
+        timeout: float | None = None,
         origin: str = ORIGIN_LOOP,
     ):
         self.config = config
         self.vault = vault
-        self.timeout = timeout
+        # the role's own configured limit unless one is passed explicitly
+        self.timeout = config.timeout if timeout is None else timeout
         self.origin = origin
         self.iteration = 0
         self.last_evaluation = None
@@ -417,21 +508,18 @@ class AgentJudge:
         prompt_path = work / f"judge-prompt-{self.iteration}.md"
         prompt_path.write_text(prompt)
 
-        stdout, duration = _invoke(
+        _metered_invoke(
             self.config,
+            role="judge",
+            work=work,
+            iteration=self.iteration,
             model=self.config.model,
+            scenario=ctx.scenario or "",
             tools=self.config.tools,
             add_dirs=[run_dir, work],  # never the tenant root
             prompt_path=prompt_path,
             cwd=work,
             timeout=self.timeout,
-        )
-        record_usage(
-            work,
-            build_record(
-                "judge", self.iteration, self.config.model, stdout, duration,
-                scenario=ctx.scenario or "",
-            ),
         )
 
         if not evaluation_out.exists():
@@ -492,9 +580,10 @@ class AgentJudge:
 class AgentBuilder:
     """Builds by prompting an agent inside the tenant with judge feedback."""
 
-    def __init__(self, config: RoleConfig, timeout: float = 3600):
+    def __init__(self, config: RoleConfig, timeout: float | None = None):
         self.config = config
-        self.timeout = timeout
+        # the role's own configured limit unless one is passed explicitly
+        self.timeout = config.timeout if timeout is None else timeout
         self.iteration = 0
 
     def _harness_diagnostics(self, ctx: LoopContext, lines: int = 40) -> str:
@@ -548,19 +637,16 @@ class AgentBuilder:
         prompt_path = work / f"builder-prompt-{self.iteration}.md"
         prompt_path.write_text(prompt)
 
-        stdout, duration = _invoke(
+        _metered_invoke(
             self.config,
+            role="builder",
+            work=work,
+            iteration=self.iteration,
             model=model,
+            scenario=ctx.scenario or "",
             tools=tools,
             add_dirs=[ctx.adapter.root],  # never the vault
             prompt_path=prompt_path,
             cwd=ctx.adapter.root,
             timeout=self.timeout,
-        )
-        record_usage(
-            work,
-            build_record(
-                "builder", self.iteration, model, stdout, duration,
-                scenario=ctx.scenario or "",
-            ),
         )

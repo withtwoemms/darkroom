@@ -19,6 +19,8 @@ Builder hook placeholders:
 
 Hooks run via ``sh -c`` in the project root. A judge hook that fails or
 writes no evaluation aborts the loop — a missing score is not a zero.
+A hook that outlives its timeout is reported as a timed-out role, which
+the loop records as an iteration outcome and stops on.
 This file contract is a public interface: the built-in agent roles of
 the orchestration releases will honor the same shapes.
 """
@@ -27,11 +29,19 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from darkroom.evaluation import Evaluation
 from darkroom.gallery import load_evaluation_lenient
-from darkroom.loop import Assessment, Escalation, JudgeReport, LoopContext, LoopError
+from darkroom.loop import (
+    AgentTimeout,
+    Assessment,
+    Escalation,
+    JudgeReport,
+    LoopContext,
+    LoopError,
+)
 
 
 def _work_dir(ctx: LoopContext) -> Path:
@@ -43,14 +53,23 @@ def _work_dir(ctx: LoopContext) -> Path:
     return path
 
 
-def _run_hook(ctx: LoopContext, command: str, timeout: float) -> None:
-    subprocess.run(
-        ["/bin/sh", "-c", command],
-        cwd=ctx.adapter.root,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+def _run_hook(ctx: LoopContext, role: str, command: str, timeout: float) -> None:
+    """Run one hook under its wall clock. Reaching the clock is reported
+    as :class:`AgentTimeout`, the same outcome the agent roles raise, so
+    the loop records it either way instead of dying with a traceback."""
+    started = time.monotonic()
+    try:
+        subprocess.run(
+            ["/bin/sh", "-c", command],
+            cwd=ctx.adapter.root,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise AgentTimeout(
+            role=role, timeout=timeout, duration=time.monotonic() - started
+        ) from None
 
 
 class CommandJudge:
@@ -80,7 +99,7 @@ class CommandJudge:
             stagnation=escalation.stagnation,
             feedback_level=escalation.feedback_level,
         )
-        _run_hook(ctx, command, self.timeout)
+        _run_hook(ctx, "judge", command, self.timeout)
 
         if not evaluation_out.exists():
             raise LoopError(
@@ -122,4 +141,4 @@ class CommandBuilder:
             diagnostic=int(escalation.diagnostic),
             escalate_model=int(escalation.escalate_model),
         )
-        _run_hook(ctx, command, self.timeout)
+        _run_hook(ctx, "builder", command, self.timeout)

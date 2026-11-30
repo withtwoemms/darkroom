@@ -10,19 +10,32 @@ deliberately conservative: a campaign is "running" only while its last
 iteration is recent, "exhausted" only when the operator's own iteration
 cap says so, and otherwise "stopped" — the report never guesses that a
 quiet run is finished.
+
+Conservative is not the same as silent. Iteration memory is appended
+when a build *completes*, so reading it alone made a campaign that had
+not finished its first build indistinguishable from no campaign at all,
+and a trajectory lag behind the evaluations already on disk. So two
+further sources are read, both the loop's own: the invocation directory
+proves a campaign exists before it has produced anything, and each
+``evaluation-N.json`` in it proves an iteration was scored before the
+build that follows it is recorded. Neither invents a score — an
+unscored iteration is reported with none.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from darkroom.adapter import ProjectAdapter
-from darkroom.dossier import _evaluations, _parse_builder_log, _usage
+from darkroom.dossier import _evaluations, _parse_builder_log, _usage, spend_dirs
+from darkroom.gallery import load_evaluation_lenient
 from darkroom.gates import load_gates
-from darkroom.loop import BLOCKER_FILENAME
+from darkroom.loop import BLOCKER_FILENAME, CAMPAIGN_FILENAME, TIMED_OUT, score_for
 from darkroom.tickets import TicketStore
 from darkroom.usage import read_usage
 
@@ -57,6 +70,183 @@ def _campaigns(iterations: list[dict]) -> dict[str, list[dict]]:
     return latest
 
 
+_EVALUATION_FILE = re.compile(r"^evaluation-(\d+)\.json$")
+_INVOCATION_STAMP = re.compile(r"^(\d{8}T\d{6})")
+
+
+def _invocation_started_at(sub: Path, declared: str | None) -> datetime | None:
+    """When this invocation began: what it declared, else the stamp in
+    its own directory name, else the directory's mtime."""
+    if (parsed := _parse_at(declared)) is not None:
+        return parsed
+    stamp = _INVOCATION_STAMP.match(sub.name)
+    if stamp is not None:
+        try:
+            return datetime.strptime(stamp.group(1), "%Y%m%dT%H%M%S")
+        except ValueError:
+            pass
+    try:
+        return datetime.fromtimestamp(sub.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _invocation_evaluations(sub: Path) -> list[tuple[int, object, datetime]]:
+    """The scored iterations an invocation directory holds, in order.
+
+    Each is timed by the file's own mtime rather than the ``evaluated_at``
+    inside it: the timestamp in the document is the judging agent's
+    claim, and what the report needs is when the score landed here.
+    """
+    found = []
+    for path in sorted(sub.glob("evaluation-*.json")):
+        match = _EVALUATION_FILE.match(path.name)
+        if match is None:
+            continue
+        try:
+            evaluation = load_evaluation_lenient(path)
+            at = datetime.fromtimestamp(path.stat().st_mtime)
+        except (OSError, ValueError, KeyError):
+            continue
+        found.append((int(match.group(1)), evaluation, at))
+    found.sort(key=lambda triple: triple[0])
+    return found
+
+
+def _invocation_scenario(sub: Path, evaluations: list[tuple]) -> str | None:
+    """Which scenario an invocation is campaigning for, or None when
+    nothing on disk says yet. A campaign declares it at launch; older
+    runs are read back from what their judge and their metering left."""
+    for _, evaluation, _ in evaluations:
+        named = (getattr(evaluation, "provenance", None) or {}).get("scenario")
+        if named:
+            return str(named)
+        if len(evaluation.scenarios) == 1:
+            return evaluation.scenarios[0].scenario
+    for record in read_usage(sub):
+        if record.scenario:
+            return record.scenario
+    return None
+
+
+def _invocation(sub: Path) -> dict:
+    """What a loop invocation directory says about its campaign."""
+    declared: dict = {}
+    marker = sub / CAMPAIGN_FILENAME
+    if marker.is_file():
+        try:
+            loaded = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            declared = loaded
+    evaluations = _invocation_evaluations(sub)
+    scenario = declared.get("scenario")
+    if not isinstance(scenario, str):
+        scenario = _invocation_scenario(sub, evaluations)
+    return {
+        "scenario": scenario,
+        "started_at": _invocation_started_at(sub, declared.get("started_at")),
+        "evaluations": evaluations,
+    }
+
+
+def _judged_iterations(
+    invocation: dict, name: str, after: int, best: float | None
+) -> list[dict]:
+    """Iteration entries for scores the builder log has not caught up
+    with. ``action`` is ``judged`` and nothing more: the evaluation
+    proves the iteration was scored, never what the builder then did."""
+    entries = []
+    for number, evaluation, at in invocation["evaluations"]:
+        if number <= after:
+            continue
+        score = score_for(evaluation, name or None)
+        best = score if best is None else max(best, score)
+        entries.append(
+            {
+                "number": number,
+                "at": at.isoformat(),
+                "scenario": name,
+                "score": score,
+                "best_score": best,
+                "stagnation": None,
+                "action": "judged",
+            }
+        )
+    return entries
+
+
+def _with_loop_directories(
+    campaigns: dict[str, list[dict]], iterations: list[dict], loop_dir: Path
+) -> dict[str, list[dict]]:
+    """Add what the loop directory knows and iteration memory does not.
+
+    Two gaps, both of them windows in which a live campaign reads as a
+    dead one. A campaign whose first build has not landed has no
+    iteration memory at all, so it is reported from its directory alone
+    — one iteration, ``judging``, no score. A campaign mid-flight has
+    memory that stops at the last *completed* build, while the judge has
+    already scored the iteration after it, so those evaluations are
+    appended to it.
+
+    Which campaign a directory belongs to is settled by time, not by
+    name: iteration memory is a single append-only file that outlives
+    every campaign in it, and a three-day-old entry for this scenario is
+    not this run. A directory no logged iteration post-dates is a
+    campaign the log has not reached.
+    """
+    if not loop_dir.is_dir():
+        return campaigns
+    logged = [at for at in (_parse_at(e.get("at")) for e in iterations) if at]
+    for sub in sorted(p for p in loop_dir.glob("*") if p.is_dir()):
+        invocation = _invocation(sub)
+        started, name = invocation["started_at"], invocation["scenario"]
+        remembered = [at for at in logged if started is None or at >= started]
+        if not remembered:
+            campaigns[name or ""] = _campaign_from(invocation, name or "")
+            continue
+        if name is None:
+            continue  # nothing says which campaign to credit; say nothing
+        campaign = campaigns.get(name)
+        if not campaign:
+            continue
+        last_at = _parse_at(campaign[-1].get("at"))
+        if started is not None and (last_at is None or last_at < started):
+            continue  # this campaign is older than the invocation
+        scores = [e["score"] for e in campaign if e.get("score") is not None]
+        campaign.extend(
+            _judged_iterations(
+                invocation,
+                name,
+                after=max(e.get("number") or 0 for e in campaign),
+                best=max(scores) if scores else None,
+            )
+        )
+    return campaigns
+
+
+def _campaign_from(invocation: dict, name: str) -> list[dict]:
+    """A campaign reported from its loop directory alone."""
+    judged = _judged_iterations(invocation, name, after=0, best=None)
+    if judged:
+        return judged
+    at = invocation["started_at"] or datetime.now()
+    return [
+        {
+            "number": 1,
+            "at": at.isoformat(),
+            "scenario": name,
+            "score": None,
+            "best_score": None,
+            "stagnation": None,
+            # under way, nothing scored yet: the honest report is that
+            # the campaign exists, which is the question being asked
+            "action": "judging",
+        }
+    ]
+
+
 def _max_iterations(state_dir: Path) -> int | None:
     """The operator's iteration cap, if an operator.toml sits beside the
     state (the darkroom home layout); None when unknown."""
@@ -84,6 +274,10 @@ def _campaign_state(
     age = (now - at).total_seconds() if at is not None else None
     if last.get("action") == "converged":
         return "converged", age
+    if last.get("action") == TIMED_OUT:
+        # the loop returned on this iteration, so the campaign is not
+        # running however recently it last moved
+        return "stopped", age
     if blocked:
         return "blocked", age
     if age is not None and age <= stale_after:
@@ -193,7 +387,7 @@ def assemble_status(
     iterations = (
         _parse_builder_log(builder_log.read_text()) if builder_log.exists() else []
     )
-    campaigns = _campaigns(iterations)
+    campaigns = _with_loop_directories(_campaigns(iterations), iterations, loop_dir)
     if scenario is not None:
         campaigns = {k: v for k, v in campaigns.items() if k == scenario}
 
@@ -226,7 +420,10 @@ def assemble_status(
             gates = {}
 
     evaluations = _evaluations(loop_dir, scenario)
-    usage_all = _usage(loop_dir, None)
+    # the project total counts every producer that meters a call, the
+    # loop and on-demand judging both; campaign spend below stays the
+    # loop's, because an on-demand judging is not a campaign
+    usage_all = _usage(spend_dirs(state_dir), None)
     max_iterations = _max_iterations(state_dir)
     campaign_spend = _campaign_spend(loop_dir)
 
@@ -263,6 +460,7 @@ def assemble_status(
                 "seconds_since_activity": None if age is None else round(age),
                 "escalation": dials,
                 "blocker_raised": any(e.get("blocker") for e in campaign),
+                "timed_out": campaign[-1].get("timeout"),
                 "failing": failing if state != "converged" else [],
                 "gate": gates.get(name),
                 "campaign_spend_usd": campaign_spend.get(name),
@@ -385,6 +583,8 @@ def dumps_status_markdown(bundle: dict) -> str:
                 continue
             moved = _age(s["seconds_since_activity"])
             detail = f"- {s['scenario']}: {s['state']}, last moved {moved}"
+            if s.get("timed_out"):
+                detail += f"; timed out: {s['timed_out']}"
             if s["escalation"]:
                 detail += f"; dials: {', '.join(s['escalation'])}"
             if s["failing"]:

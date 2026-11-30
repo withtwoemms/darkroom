@@ -2,6 +2,7 @@
 attribution, the queue, spend, and the fixed report shape."""
 
 import json
+import os
 from datetime import datetime
 
 import pytest
@@ -243,6 +244,149 @@ class TestReport:
         adapter = loads_adapter('[project]\nname = "p"', root=root)
         text = dumps_status_markdown(assemble_status(adapter, tmp_path / "s", now=NOW))
         assert "no campaigns in loop state yet" in text
+
+
+def _written_at(path, moment: str) -> None:
+    """Backdate a file: an evaluation is timed by when it landed, which
+    is the file's own mtime and not the judge's claim inside it."""
+    stamp = datetime.fromisoformat(moment).timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+LIVE_EVALUATION = {
+    "run_id": "r9",
+    "evaluated_at": "2026-09-28T16:20:00",
+    "rubric_version": "1",
+    "scenarios": [
+        {
+            "scenario": "notes_page",
+            "criteria": [
+                {"criterion": "saves", "passed": False,
+                 "points_earned": 25, "points_possible": 100},
+            ],
+        }
+    ],
+}
+
+
+@pytest.fixture()
+def live_campaign(tmp_path):
+    """A campaign under way, with iteration memory three days stale from
+    an unrelated run — the shape #148 was filed on."""
+    root = tmp_path / "tenant"
+    root.mkdir()
+    adapter = loads_adapter('[project]\nname = "press"', root=root)
+    state = tmp_path / "home" / "state"
+    (state / "loop").mkdir(parents=True)
+    (state / "builder-log.md").write_text(
+        "## iteration 1 — 2026-09-25T01:10:00\n\n"
+        "scenario: notes_page\n"
+        "score: 5.0 (best 5.0) · stagnation: 0 · action: built\n"
+    )
+    run = state / "loop" / "20260928T162000-4084"
+    run.mkdir()
+    return adapter, state, run
+
+
+class TestRunningCampaignIsVisible:
+    def test_a_launched_campaign_is_reported_before_it_builds(self, live_campaign):
+        adapter, state, run = live_campaign
+        (run / "campaign.json").write_text(json.dumps({
+            "scenario": "notes_page",
+            "started_at": "2026-09-28T16:20:00",
+            "max_iterations": 8,
+        }))
+        bundle = assemble_status(adapter, state, now=NOW)
+        [scenario] = bundle["scenarios"]
+        assert scenario["scenario"] == "notes_page"
+        assert scenario["state"] == "running"
+        assert scenario["trajectory"] == [None]  # nothing scored yet
+        assert scenario["last_action"] == "judging"
+        assert bundle["counts"]["running"] == 1
+        # and the report no longer reads like an idle project
+        assert "no campaigns in loop state yet" not in dumps_status_markdown(bundle)
+
+    def test_the_declared_campaign_wins_over_stale_memory(self, live_campaign):
+        adapter, state, run = live_campaign
+        (run / "campaign.json").write_text(json.dumps({
+            "scenario": "notes_page", "started_at": "2026-09-28T16:20:00",
+        }))
+        (run / "evaluation-1.json").write_text(json.dumps(LIVE_EVALUATION))
+        _written_at(run / "evaluation-1.json", "2026-09-28T16:25:00")
+        scenario = assemble_status(adapter, state, now=NOW)["scenarios"][0]
+        # the 5.0 belongs to a campaign that ended three days ago
+        assert scenario["trajectory"] == [25.0]
+        assert scenario["iterations"] == 1
+        assert scenario["seconds_since_activity"] == 300
+
+    def test_a_campaign_without_a_marker_is_still_found(self, live_campaign):
+        adapter, state, run = live_campaign
+        (run / "evaluation-1.json").write_text(json.dumps(LIVE_EVALUATION))
+        _written_at(run / "evaluation-1.json", "2026-09-28T16:25:00")
+        scenario = assemble_status(adapter, state, now=NOW)["scenarios"][0]
+        # the scenario is read back from the evaluation, the start from
+        # the directory's own stamp
+        assert scenario["scenario"] == "notes_page"
+        assert scenario["state"] == "running"
+        assert scenario["trajectory"] == [25.0]
+
+    def test_the_trajectory_keeps_up_with_the_evaluations(self, tmp_path):
+        root = tmp_path / "tenant"
+        root.mkdir()
+        adapter = loads_adapter('[project]\nname = "press"', root=root)
+        state = tmp_path / "home" / "state"
+        run = state / "loop" / "20260928T160000-abcd"
+        run.mkdir(parents=True)
+        # iteration 1 built (and is remembered); iteration 2 is judged
+        # but its build has not landed, so memory stops at 1
+        (state / "builder-log.md").write_text(
+            "## iteration 1 — 2026-09-28T16:10:00\n\n"
+            "scenario: notes_page\n"
+            "score: 5.0 (best 5.0) · stagnation: 0 · action: built\n"
+        )
+        (run / "evaluation-1.json").write_text(json.dumps(
+            dict(LIVE_EVALUATION, scenarios=[{
+                "scenario": "notes_page",
+                "criteria": [{"criterion": "saves", "passed": False,
+                              "points_earned": 5, "points_possible": 100}],
+            }])
+        ))
+        (run / "evaluation-2.json").write_text(json.dumps(LIVE_EVALUATION))
+        _written_at(run / "evaluation-2.json", "2026-09-28T16:25:00")
+
+        scenario = assemble_status(adapter, state, now=NOW)["scenarios"][0]
+        assert scenario["iterations"] == 2
+        assert scenario["trajectory"] == [5.0, 25.0]
+        assert scenario["best"] == 25.0
+        assert scenario["state"] == "running"
+        assert scenario["seconds_since_activity"] == 300
+
+    def test_a_converged_campaign_is_not_reopened(self, project):
+        # the fixture's loop directories sit inside the logged campaigns;
+        # nothing is synthesized over them
+        adapter, state = project
+        bundle = assemble_status(adapter, state, now=NOW)
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        assert by["gate_closes"]["state"] == "converged"
+        assert by["gate_closes"]["trajectory"] == [0.0, 100.0]
+        assert len(bundle["scenarios"]) == 3
+
+
+class TestSpendCountsEveryProducer:
+    def test_on_demand_judging_appears_in_the_total(self, project):
+        adapter, state = project
+        judging = state / "judge" / "20260928T170000-bbbb"
+        judging.mkdir(parents=True)
+        (judging / "usage.jsonl").write_text(
+            _usage_line("judge", "pending_page", 2.0, "2026-09-28T17:00:00") + "\n"
+        )
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["spend"]["cost_usd"] == 12.75  # 10.75 of loop, 2 on demand
+        assert bundle["spend"]["by_role"]["judge (on-demand)"]["calls"] == 1
+        # the campaign figure stays the campaign's: this was not one
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        assert by["pending_page"]["campaign_spend_usd"] == 0.75
+        assert "judge (on-demand) $2.00" in dumps_status_markdown(bundle)
 
 
 class TestCli:

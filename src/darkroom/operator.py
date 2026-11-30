@@ -1,11 +1,11 @@
 """Operator configuration: the authority-side counterpart to darkroom.toml.
 
 Everything the trust rule bars from the tenant file lives here — judge
-and builder models, tool allowlists, invocation templates, the vault
-location, and loop policy. This file must never live inside the tenant
-repository; ``darkroom auto`` requires it explicitly (no default
-location) precisely so it cannot be discovered from builder-writable
-space.
+and builder models, tool allowlists, invocation templates, per-role
+wall clocks, the vault location, and loop policy. This file must never
+live inside the tenant repository; ``darkroom auto`` requires it
+explicitly (no default location) precisely so it cannot be discovered
+from builder-writable space.
 """
 
 from __future__ import annotations
@@ -33,6 +33,13 @@ JUDGE_DEFAULT_TOOLS = ["Read", "Write", "Glob", "Grep"]
 BUILDER_DEFAULT_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep"]
 BUILDER_DIAGNOSTIC_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 
+# How long one call may run, per role: a judge reads evidence and writes
+# a verdict, a builder reads a codebase and edits it, so their appetites
+# differ. Reaching the limit is an outcome the loop records, not a crash
+# — but it ends a campaign, so the operator owns the number.
+JUDGE_DEFAULT_TIMEOUT = 1800.0
+BUILDER_DEFAULT_TIMEOUT = 3600.0
+
 
 @dataclass(frozen=True)
 class RoleConfig:
@@ -42,6 +49,7 @@ class RoleConfig:
     template_path: Path | None = None
     escalated_model: str | None = None
     diagnostic_tools: tuple[str, ...] = ()
+    timeout: float = JUDGE_DEFAULT_TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -55,6 +63,19 @@ class OperatorConfig:
     vault_kv_path: str = ""
     containers_mode: str = "auto"
     loop: LoopPolicy = field(default_factory=LoopPolicy)
+
+
+def _timeout(raw: dict, role: str, default: float) -> float:
+    """A role's wall clock in seconds. Refused rather than quietly
+    accepted when it is not a positive number: ``timeout = 0`` would
+    kill every call the moment it started, and the failure would read
+    as an agent that cannot work."""
+    value = raw.get("timeout", default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"[{role}] timeout must be a number of seconds")
+    if value <= 0:
+        raise ValueError(f"[{role}] timeout must be greater than zero")
+    return float(value)
 
 
 def loads_operator(text: str) -> OperatorConfig:
@@ -72,6 +93,7 @@ def loads_operator(text: str) -> OperatorConfig:
         if isinstance(judge_raw.get("invoke"), dict)
         else judge_raw.get("invoke", DEFAULT_INVOKE),
         template_path=Path(judge_raw["template"]) if "template" in judge_raw else None,
+        timeout=_timeout(judge_raw, "judge", JUDGE_DEFAULT_TIMEOUT),
     )
     builder = RoleConfig(
         model=builder_raw.get("model", "claude-sonnet-5"),
@@ -86,6 +108,7 @@ def loads_operator(text: str) -> OperatorConfig:
         diagnostic_tools=tuple(
             builder_raw.get("diagnostic_tools", BUILDER_DIAGNOSTIC_TOOLS)
         ),
+        timeout=_timeout(builder_raw, "builder", BUILDER_DEFAULT_TIMEOUT),
     )
 
     defaults = LoopPolicy()

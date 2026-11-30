@@ -158,6 +158,117 @@ thumb remain outside. And the claim underneath all of this — that geometry
 is specification a builder converges against rather than a regression net
 — is still untested: no defect has been put in front of the loop and
 watched get fixed because the geometry failed.
+### Fixed
+
+Three places where the engine misreported its own state. Each one left
+an operator reading a number that was not true, and in two of them the
+cheapest response to the wrong number was to spend more.
+
+**A role that outruns its wall clock is now an outcome, not a crash.**
+`subprocess.TimeoutExpired` used to travel out of the agent role,
+through `AgentBuilder.build`, through `loop.run`, and out of the
+process. Observed in the field: a builder exceeded the hard-coded 3600s
+on iteration 1 and took the campaign with it — no checkpoint, no
+record, and a campaign history reading `[0]` for an iteration in which
+the builder had taken a scenario from 9 of 20 steps green to 18. The
+work survived only because it was still in the working tree.
+
+Both role implementations (the agents and the shell hooks) now raise a
+timeout the loop understands. The loop records the iteration as
+`timed-out`, commits whatever the builder had written exactly as a
+completed iteration would, and returns. The score the judge did give is
+kept; a judge that timed out never answered, so that iteration carries
+no score at all rather than a zero. The call is still metered —
+killed mid-flight it emits no usage summary, so the record is *partial*:
+the spend is unknown, which is not the same as zero. That is the honest
+report and also a real limit of this fix.
+
+**It stops rather than continuing, and that is a judgment call.** The
+argument for continuing is that a timeout need not be systematic.
+Against it: the next iteration would re-prompt the same role, at the
+same limit, with feedback it has already seen, so the likeliest outcome
+is a second full wall clock spent for nothing — and the first thing an
+operator will want to change is the limit, which lives in a config the
+loop read at launch. Stopping with a readable state costs one
+relaunch; continuing costs up to `max_iterations` builder calls to
+learn the same fact. Worth naming: a builder that stalls can now end a
+campaign, which is the stop button the blocker channel deliberately
+withholds. The invariant it is held to still holds — a builder-writable
+signal may only *reduce* what is spent on the builder — but the
+asymmetry is deliberate rather than overlooked: a blocker is a claim
+the builder makes, a timeout is a limit the operator set.
+
+**The limit is configurable, per role**, as `timeout` in `[judge]` and
+`[builder]` of `operator.toml` — a judge reads evidence and writes a
+verdict, a builder reads a codebase and edits it, so one number for
+both was never right. Defaults are the previous hard-coded values (1800
+and 3600), so nothing changes for a config that does not mention it. A
+non-positive or non-numeric value is refused at load rather than
+accepted: `timeout = 0` would kill every call the instant it started,
+and the failure would read as an agent that cannot work. The limits are
+printed at launch and before every call, because an operator watching a
+run otherwise has no way to know how long the engine will wait.
+
+**`darkroom status` no longer reports no campaign while one is
+running** (#148). The iteration list was built from
+`state/builder-log.md` alone, which is appended when a build
+*completes* — so for the whole of iteration 1, minutes with a builder
+actively working and spending, the report was `counts` all zero and
+`scenarios: []`, indistinguishable from an idle project. The wrong
+responses it invited were concrete: launch a second run on top of the
+first, or debug a loop that was working.
+
+The second half, observed after the issue was filed: the trajectory
+stayed stale for the whole run. With iteration 2 already judged at 25,
+status still read `iterations: 1, trajectory: [5.0]`, because the
+builder log only knew about iteration 1's build — a flat trajectory
+that says the builder gained nothing when it had gained 20 points.
+That is the misdiagnosis #141/#142 were about.
+
+Two further sources are now read, both the loop's own. The invocation
+directory proves a campaign exists before it has produced anything: the
+loop declares itself there at launch (`campaign.json` — scenario, start
+time, iteration cap), so the scenario is known from the first moment
+rather than inferred once something lands. And each `evaluation-N.json`
+proves an iteration was scored, which happens before the builder is
+prompted, so a mid-flight campaign's trajectory keeps up with the
+evaluations on disk instead of lagging a build behind. Older runs with
+no marker are still found — the directory's own name carries its start,
+and the scenario is read back from the evaluation's provenance or the
+metering.
+
+Nothing is invented. A campaign under way with nothing scored yet is
+reported `running` with no score, which keeps the module's conservative
+stance: it claims the run exists, not that it is going well. Which
+campaign a directory belongs to is settled by time rather than by name,
+because iteration memory is one append-only file that outlives every
+campaign in it — the stale entry in the field report was three days old
+and for the same scenario. A timed-out campaign reads `stopped`, not
+`running`, with the reason: the loop returned, however recently it last
+moved.
+
+The suggested fix in #148 held up with one correction worth recording.
+"A campaign exists when its loop directory exists" is right, but the
+directory alone does not say *which scenario* is campaigning, and
+status is keyed by scenario — nothing in a `20261128T023624-4084` names
+one. Hence the declaration at launch rather than detection alone.
+
+**On-demand judge spend is counted.** 0.24.0 added `darkroom judge` and
+named the gap in the same entry: the call is metered into
+`state/judge/<stamp>/usage.jsonl` as the loop's are, but `status` and
+`dossier` read the ledger under `state/loop/` only, so on-demand
+judging never appeared in reported spend — an operator was told less
+was spent than was. Both commands now read every space that meters a
+call. The breakdown keeps them apart as `judge` and `judge
+(on-demand)`: the same role spending the same way, but not money a
+campaign paid, and the loop-versus-on-demand split is what makes judge
+variance measurable. Each usage record carries its `origin`, so the
+dossier schema goes to **1.3** (additive).
+
+What deliberately did *not* change: per-campaign spend and the
+iteration history stay the loop's alone. An on-demand judging is not a
+campaign, and showing one inside a campaign's figure would trade this
+misreport for a different one.
 
 ## [0.24.0] - 2026-11-28
 
