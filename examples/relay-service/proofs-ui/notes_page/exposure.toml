@@ -2,6 +2,11 @@ scenario = "notes_page"
 tags = ["page"]
 record = true  # screencast of the whole scenario, captured as video evidence
 
+[browser]
+# the page is claimed on a phone, so the whole exam runs at phone width:
+# geometry asserted at a width nobody declared is half a test
+viewport = { width = 390, height = 844 }
+
 [[step]]
 name = "open_notes_page"
 kind = "goto"
@@ -21,9 +26,10 @@ url = "{base_url}/"
 expect = { selector_visible = '#save[data-state="ready"]' }
 
 [[step]]
-name = "empty_state"
+name = "empty_state"          # where things are, not only what the page says
 kind = "screenshot"
 full_page = true
+expect = { no_page_overflow = true, no_overlap = "#note-form > *" }
 
 [[step]]
 name = "type_note"
@@ -40,3 +46,4 @@ expect = { body_contains = "fix the enlarger", selector_visible = '#notes li[dat
 name = "saved_state"
 kind = "screenshot"
 full_page = true
+expect = { no_page_overflow = true, nothing_clipped = "#notes li" }

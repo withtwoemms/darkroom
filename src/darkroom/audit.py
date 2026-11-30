@@ -7,6 +7,10 @@ campaign instead of at writing time. This audit makes that class a
 static check: for every sealed rubric, compare each criterion's
 declared kinds against what the scenario's drive script can capture.
 
+A second, smaller class is a defect in the exposure alone: an
+expectation the step it sits on can never evaluate. Those are checked
+per script, rubric or no rubric.
+
 Operator-side by nature (it reads the vault and the drives); the
 step-kind → evidence-kind map is the drive engine's own vocabulary.
 """
@@ -115,6 +119,36 @@ def _surface_findings(scenario: str, script: dict, spec: Path | None) -> list[Au
         AuditFinding(SURFACE_SEVERITY[code], scenario, message, code)
         for code, message in cross_check(published, script)
     ]
+
+
+def _geometry_findings(scenario: str, script: dict) -> list[AuditFinding]:
+    """Geometric expectations (drive-scripts 1.9) need a live page to
+    measure. On an http or command step the engine refuses them at the
+    step, which costs a run to learn; naming them here costs nothing.
+    A property of the exposure alone, so it is checked per script rather
+    than per criterion."""
+    from darkroom.drive import BROWSER_STEP_KINDS, GEOMETRIC_EXPECTATIONS
+
+    findings: list[AuditFinding] = []
+    for step in script.get("step", []):
+        kind = step.get("kind", "http")
+        if kind in BROWSER_STEP_KINDS:
+            continue
+        expect = step.get("expect") or {}
+        misapplied = [key for key in GEOMETRIC_EXPECTATIONS if key in expect]
+        if misapplied:
+            findings.append(
+                AuditFinding(
+                    "error",
+                    scenario,
+                    f"step '{step.get('name', '?')}' ({kind}) expects "
+                    f"{sorted(misapplied)}, but geometry can only be measured "
+                    "on a live page — move it to a browser step "
+                    f"({', '.join(BROWSER_STEP_KINDS)})",
+                    "geometry-off-page",
+                )
+            )
+    return findings
 
 
 @dataclass(frozen=True)
@@ -326,6 +360,15 @@ def audit(
                         )
                     )
         findings.extend(_surface_findings(scenario, script, spec_by_scenario.get(scenario)))
+
+    # every exposure, rubric or not: a misapplied expectation is a defect
+    # in the exposure, and a scenario whose rubric is not yet sealed still
+    # has one to catch
+    selected = None if only is None else {f.replace("-", "_") for f in only}
+    for scenario, script in sorted(scripts.items()):
+        if selected is not None and scenario not in selected:
+            continue
+        findings.extend(_geometry_findings(scenario, script))
     return findings
 
 

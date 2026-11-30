@@ -6,6 +6,96 @@ project follows [semantic versioning](https://semver.org/) (pre-1.0: minor
 releases may break API, patch releases never do). The manifest schema is
 versioned independently of the package — see `ROADMAP.md`.
 
+## [Unreleased]
+
+### Added
+
+An exposure can now assert **where** things are, not only what a page
+says. Four geometric expectations on browser steps — `no_page_overflow`,
+`within_viewport = "<selector>"`, `nothing_clipped = "<selector>"`, and
+`no_overlap = "<selector>"` — measure the live layout and fail the step
+with the pixels that were wrong. **Drive-scripts schema 1.8 → 1.9**,
+additive: every earlier exposure remains valid, and the keys do nothing
+unless a step asks for them.
+
+The distinction they draw is between a fact and a judgment. `body_contains`
+answers "is this text present" and `selector_visible` answers "is this in
+the DOM and displayed"; neither notices that two elements occupy the same
+pixels. So a gate can be green on a page that is visibly broken — a button
+rendered on top of a heading, a date cut off by the column holding it. Both
+were found by a person looking at a screenshot of a fully gated scenario.
+Overlap and clipping are facts, and asking a model whether two boxes
+intersect is slower, costlier and less reliable than computing it; the
+harness already has the page open in a real browser, so it measures.
+Legibility stays with the judge, where it belongs.
+
+Exact semantics, with a 1px tolerance throughout so subpixel rounding is
+not a defect: `no_page_overflow = true` is `scrollWidth <= innerWidth + 1`
+on the document element. `within_viewport` requires every matching
+element's box inside the viewport's width and the document's height — the
+vertical bound is the *scrollable document*, not the visible fold, because
+an element below the fold is reachable by scrolling while one off the side
+is not reachable at all. `nothing_clipped` requires every matching element
+inside the padding box of its nearest clipping ancestor (the closest
+ancestor whose computed `overflow-x` or `overflow-y` is `hidden`, `auto`,
+or `scroll`); with no clipping ancestor there is nothing to cut the element
+off and the check passes. `no_overlap` requires that no two matching boxes
+intersect by more than 1px on both axes, so adjacent cells that merely
+touch are not a collision.
+
+`no_overlap` takes a selector and there is no global form. A page-wide
+"nothing overlaps" would be worthless — every child overlaps its parent by
+definition — so the selector is the author naming the things that must not
+collide (`no_overlap = ".page-header > *"`). Asked with a bare `true`, the
+engine refuses and says why. In all three selector forms a selector that
+matches no rendered element is a failure, not a vacuous pass, which is the
+answer `selector_visible` already gives; elements with no layout box
+(`display: none`, zero-sized) are left out of the measurement.
+
+**Opt-in, not default-on.** The case for on-by-default is real — nobody
+writes "assert nothing overlaps" until after something has overlapped — but
+turning these on for every captured page would re-evaluate every existing
+gate in every tenant, and a dependency bump that shifts a box by two pixels
+would flip a green scenario red with no authoring change. Default-on is a
+candidate for a later release, once there is data on how often these fire
+on pages nobody considers broken. Until then an author asks for them.
+
+Browser-only, and refused rather than ignored elsewhere: on an `http` or
+`command` step the engine fails the step (a silently skipped expectation is
+the vacuous pass the spec forbids), and `darkroom audit` reports the same
+mistake statically as `geometry-off-page`, before a run is spent learning
+it. That makes the audit, for the first time, a check on the exposure
+alone — it is reported whether or not the scenario's rubric is sealed.
+
+These are only as meaningful as the width they run at, which `[browser]
+viewport = { width, height }` has set per scenario since 1.3; the relay
+example's `notes_page` now declares 390px and carries three of the four
+invariants. The witness records the measurements rather than only the
+verdict (the selector, how many elements matched, the widths involved), so
+a judge reading evidence sees what was measured.
+
+What this does not do, measured rather than assumed. These catch genuine
+stacking -- a box painted over another by absolute positioning, a negative
+margin, a z-index collision -- and genuine clipping. They do **not** catch
+elements that merely crowd. Run against the real page that prompted the
+issue, with its fix undone, `no_overlap` passes: the heading's box ends at
+181px and the button's begins at 181px, so they share an edge and never
+intersect, and with webfonts loaded the heading's text paints to its own
+box edge too. The same is true of a table header sitting flush against the
+next column -- adjacent cells do not intersect, and an overlap check must
+pass touching boxes or every table in existence fails.
+
+Those defects want a different assertion: a minimum separation between
+things that must not touch, and a line count for a value that must fit on
+one line. Neither is here. A date wrapping inside a column wide enough to
+hold it is a third thing again -- legibility, which needs a judge looking at
+a screenshot of the right page at the right width.
+Nothing here measures contrast, reading order, or whether a control is big
+enough for a thumb. `overflow: clip` is not yet treated as clipping, and
+content scrolled out of a scrolling pane reads as clipped — true to "cut
+off right now", but it means the selector should name what should be
+showing.
+
 ## [0.24.0] - 2026-11-28
 
 ### Added
