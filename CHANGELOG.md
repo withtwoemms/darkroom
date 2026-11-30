@@ -74,10 +74,22 @@ invariants. The witness records the measurements rather than only the
 verdict (the selector, how many elements matched, the widths involved), so
 a judge reading evidence sees what was measured.
 
-What this does not do: geometry catches a button on top of a heading and a
-cell cut off by its column; it does not catch a date that wraps onto two
-lines inside a column wide enough to hold it. That is legibility, and it
-needs a judge looking at a screenshot of the right page at the right width.
+What this does not do, measured rather than assumed. These catch genuine
+stacking -- a box painted over another by absolute positioning, a negative
+margin, a z-index collision -- and genuine clipping. They do **not** catch
+elements that merely crowd. Run against the real page that prompted the
+issue, with its fix undone, `no_overlap` passes: the heading's box ends at
+181px and the button's begins at 181px, so they share an edge and never
+intersect, and with webfonts loaded the heading's text paints to its own
+box edge too. The same is true of a table header sitting flush against the
+next column -- adjacent cells do not intersect, and an overlap check must
+pass touching boxes or every table in existence fails.
+
+Those defects want a different assertion: a minimum separation between
+things that must not touch, and a line count for a value that must fit on
+one line. Neither is here. A date wrapping inside a column wide enough to
+hold it is a third thing again -- legibility, which needs a judge looking at
+a screenshot of the right page at the right width.
 Nothing here measures contrast, reading order, or whether a control is big
 enough for a thumb. `overflow: clip` is not yet treated as clipping, and
 content scrolled out of a scrolling pane reads as clipped — true to "cut
