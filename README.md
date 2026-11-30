@@ -249,6 +249,8 @@ model = "claude-opus-5"
 [builder]
 model = "claude-sonnet-5"
 escalated_model = "claude-opus-5"
+timeout = 5400          # seconds per call; judge defaults to 1800, builder 3600
+max_timeouts = 2        # consecutive timeouts of this role that end the campaign
 
 [loop]
 max_iterations = 6
@@ -257,6 +259,14 @@ max_iterations = 6
 ```bash
 darkroom auto --scenario note_saved     # operator config discovered from the home
 ```
+
+Each role runs under a wall clock, announced before every call along
+with the ceiling they imply. A role that reaches it is recorded as a
+timed-out iteration: the work it had done is checkpointed, `darkroom
+status` names it, and the next call is told it was cut off and asked to
+take on less — a timeout is information the builder can act on. The
+campaign ends on consecutive timeouts of the same role, which is the
+signal that the work per call does not fit the clock.
 
 Scoring and building are separable. `darkroom judge --run <run-id>`
 runs the same judge over a run already captured: it writes an

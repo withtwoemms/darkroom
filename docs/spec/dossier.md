@@ -1,7 +1,7 @@
 # The Dossier
 
 **Format:** JSON (with a canonical Markdown rendering) · **Schema
-version:** 1.1 · **Produced by:** `darkroom dossier`, deterministically
+version:** 1.3 · **Produced by:** `darkroom dossier`, deterministically
 assembled from operator-side state.
 
 ## Purpose
@@ -28,7 +28,7 @@ Top level:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `schema_version` | string | `"1.2"` |
+| `schema_version` | string | `"1.3"` |
 | `project` | string | project name |
 | `generated_at` | string | ISO 8601 assembly time |
 | `scenario` | string or null | the scenario filter, or null for the whole project |
@@ -46,11 +46,12 @@ Iteration entry (parsed from iteration memory; all fields beyond
 | `number` | integer | iteration number |
 | `at` | string | timestamp |
 | `scenario` | string | owning scenario, when recorded |
-| `score` / `best_score` | number | the iteration's score and best-so-far |
+| `score` / `best_score` | number | the iteration's score and best-so-far; absent when the iteration has none to report (a judge that timed out never answered, and a missing score is not a zero) |
 | `stagnation` | integer | consecutive non-improving iterations |
-| `action` | string | `converged`, `built`, or `reprinted-from-best` (a consumer SHOULD also accept `rolled-back-and-built`, the pre-1.2 spelling) |
+| `action` | string | `converged`, `built`, `reprinted-from-best`, or `timed-out` *(1.3)* (a consumer SHOULD also accept `rolled-back-and-built`, the pre-1.2 spelling) |
 | `escalation` | array of strings | fired dials (`diagnostic`, `model-escalation`) |
 | `blocker` *(1.1)* | boolean | the builder raised a blocker this iteration, disputing the exam |
+| `timeout` *(1.3)* | string | the role that ran out of wall clock and the limit it was given, e.g. `builder exceeded 3600s`. A single one does not end a campaign, so a consumer MUST NOT read a `timed-out` iteration as the last one |
 | `changed` | array of strings | files changed by the iteration |
 
 Evaluation summary:
@@ -68,12 +69,20 @@ Usage:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `records` | array | usage records as written by the metering layer (role, iteration, model, tokens, cost, duration, `partial`, `scenario`) |
+| `records` | array | usage records as written by the metering layer (role, iteration, model, tokens, cost, duration, `partial`, `scenario`), each carrying the `origin` *(1.3)* of the call — `loop` for a campaign's, `on-demand` for `darkroom judge` |
 | `totals.calls` | integer | all agent calls |
 | `totals.metered_calls` | integer | calls with parsed cost |
 | `totals.cost_usd` | number or null | summed metered figure (null when nothing was metered) — the agent CLI's API-equivalent price for the tokens used, a charge only when the CLI runs on an API key; under a subscription login it is a reference equivalent |
 | `totals.input_tokens` / `output_tokens` | integer or null | summed where known |
-| `totals.by_role` | object | per role: `calls`, `cost_usd`, `models` (in order of first use — an escalation appears as a second model) |
+| `totals.by_role` | object | per role: `calls`, `cost_usd`, `models` (in order of first use — an escalation appears as a second model). A role's on-demand calls are keyed separately, `judge (on-demand)` *(1.3)*: the same role spending the same way, but not money a campaign paid |
+
+Every producer that meters an agent call is counted *(1.3)* — the loop
+and on-demand judging both, each writing its own space under the state.
+Iteration history stays the loop's alone: an on-demand judging is not a
+campaign, and nothing about it appears in `iterations` or
+`evaluations`. A producer MUST NOT report a subset of the ledger as a
+project's spend; an operator told less was spent than was will
+mis-plan the next run.
 
 ## Scenario scoping
 

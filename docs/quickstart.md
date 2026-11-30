@@ -266,10 +266,19 @@ model = "claude-opus-5"
 [builder]
 model = "claude-sonnet-5"
 escalated_model = "claude-opus-5"
+timeout = 5400          # seconds per call; judge defaults to 1800, builder 3600
+max_timeouts = 2        # consecutive timeouts of this role that end the campaign
 
 [loop]
 max_iterations = 6
 ```
+
+   `timeout` is the wall clock for one call. A role that outruns it is
+   recorded as a timed-out iteration, its work checkpointed, and the
+   next call is told to take on less; `max_timeouts` consecutive
+   timeouts of that role end the campaign. Together with
+   `max_iterations` they give the worst-case spend, which `auto` prints
+   as a ceiling at launch.
 
 5. **Run it**: `darkroom auto --scenario <name> --operator ~/.darkroom/projects/<name>/operator.toml`
    (with `operator.toml` in the home, `--operator` is discovered

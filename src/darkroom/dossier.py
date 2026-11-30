@@ -7,6 +7,11 @@ reads one document instead of spelunking four file kinds. Assembly is
 zero-LLM and side-effect free; interpretation (sticking points,
 novelty) belongs to the narration layer.
 
+The iteration record is the loop's alone, but the ledger is not: every
+producer that meters an agent call is counted, the loop and
+``darkroom judge`` both, because an operator told a campaign's cost
+was the whole cost was told less was spent than was.
+
 Trust: the bundle carries score trajectories, so it is operator-facing
 only — it must never be written inside the tenant, where it would
 become a scores side-channel to the builder. The CLI enforces this.
@@ -21,13 +26,25 @@ from datetime import datetime
 from pathlib import Path
 
 from darkroom.adapter import ProjectAdapter
+from darkroom.evaluation import ORIGIN_LOOP, ORIGIN_ON_DEMAND
 from darkroom.gallery import load_evaluation_lenient
 from darkroom.gates import load_gates
 from darkroom.usage import read_usage
 
-CURRENT_DOSSIER_SCHEMA_VERSION = "1.2"
+CURRENT_DOSSIER_SCHEMA_VERSION = "1.3"
+
+# Every space under the state that meters agent calls, and the origin
+# each one records. The loop is the campaign; ``darkroom judge`` scores
+# evidence on demand and writes its own space — a separate record, but
+# the same money, so the ledger counts both producers.
+SPEND_SPACES = {"loop": ORIGIN_LOOP, "judge": ORIGIN_ON_DEMAND}
 
 _ITERATION_HEADING = re.compile(r"^## iteration (\d+) — (.+)$")
+
+
+def spend_dirs(state_dir: Path) -> list[Path]:
+    """The ledger's roots: one per metering producer under the state."""
+    return [Path(state_dir) / space for space in SPEND_SPACES]
 
 
 def _parse_builder_log(text: str) -> list[dict]:
@@ -49,6 +66,12 @@ def _parse_builder_log(text: str) -> list[dict]:
             entry["scenario"] = line[len("scenario: "):].strip()
         elif line.startswith("blocker: "):
             entry["blocker"] = True
+        elif line.startswith("timeout: "):
+            entry["timeout"] = line[len("timeout: "):].strip()
+        elif line.startswith("action: "):
+            # an iteration with no score to report writes its action
+            # alone — a judge that timed out never answered
+            entry["action"] = line[len("action: "):].strip()
         elif line.startswith("score: "):
             match = re.match(
                 r"score: ([\d.]+) \(best ([\d.]+)\) · "
@@ -151,22 +174,46 @@ def _checkpoints(adapter: ProjectAdapter, limit: int = 100) -> list[dict]:
     return checkpoints
 
 
-def _usage(loop_dir: Path, scenario: str | None) -> dict:
-    all_records = list(read_usage(loop_dir))  # flat legacy layout
-    if loop_dir.is_dir():
-        for sub in sorted(p for p in loop_dir.glob("*") if p.is_dir()):
-            all_records.extend(read_usage(sub))
-    records = [
-        r for r in all_records
+def _ledger(roots: list[Path]) -> list[tuple[str, object]]:
+    """Every usage record under the given roots, each paired with the
+    origin of the call that wrote it. A root's own ``usage.jsonl`` is
+    the flat legacy layout; invocation subdirectories are the current
+    one."""
+    found: list[tuple[str, object]] = []
+    for root in roots:
+        origin = SPEND_SPACES.get(Path(root).name, ORIGIN_LOOP)
+        for record in read_usage(root):
+            found.append((origin, record))
+        if Path(root).is_dir():
+            for sub in sorted(p for p in Path(root).glob("*") if p.is_dir()):
+                for record in read_usage(sub):
+                    found.append((origin, record))
+    return found
+
+
+def _role_key(role: str, origin: str) -> str:
+    """How a role appears in the breakdown. The loop's judge and the
+    on-demand one are the same role spending the same way, so they share
+    a name — but not a line: an operator comparing judge spend against
+    builder spend needs to know which calls a campaign paid for."""
+    return role if origin == ORIGIN_LOOP else f"{role} ({origin})"
+
+
+def _usage(roots: list[Path], scenario: str | None) -> dict:
+    found = [
+        (origin, r)
+        for origin, r in _ledger(roots)
         if scenario is None or r.scenario == scenario
     ]
+    records = [r for _, r in found]
     costs = [r.cost_usd for r in records if r.cost_usd is not None]
     tokens_in = [r.input_tokens for r in records if r.input_tokens is not None]
     tokens_out = [r.output_tokens for r in records if r.output_tokens is not None]
     by_role: dict[str, dict] = {}
-    for record in records:
+    for origin, record in found:
         totals = by_role.setdefault(
-            record.role, {"calls": 0, "cost_usd": 0.0, "models": []}
+            _role_key(record.role, origin),
+            {"calls": 0, "cost_usd": 0.0, "models": []},
         )
         totals["calls"] += 1
         if record.cost_usd is not None:
@@ -174,7 +221,7 @@ def _usage(loop_dir: Path, scenario: str | None) -> dict:
         if record.model not in totals["models"]:
             totals["models"].append(record.model)
     return {
-        "records": [asdict(r) for r in records],
+        "records": [{**asdict(r), "origin": origin} for origin, r in found],
         "totals": {
             "calls": len(records),
             "metered_calls": len(costs),
@@ -236,7 +283,7 @@ def assemble_dossier(
         "evaluations": _evaluations(loop_dir, scenario),
         "checkpoints": _checkpoints(adapter),
         "gates": gates,
-        "usage": _usage(loop_dir, scenario),
+        "usage": _usage(spend_dirs(state_dir), scenario),
     }
 
 
@@ -264,6 +311,10 @@ def dumps_dossier_markdown(bundle: dict) -> str:
                     f"score {it['score']:.1f} (best {it['best_score']:.1f}), "
                     f"stagnation {it['stagnation']}, {it['action']}"
                 )
+            elif "action" in it:
+                parts.append(f"no score, {it['action']}")
+            if it.get("timeout"):
+                parts.append(f"— timed out: {it['timeout']}")
             if it.get("blocker"):
                 parts.append("— BLOCKER raised")
             if "escalation" in it:
