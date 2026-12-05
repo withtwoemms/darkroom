@@ -311,6 +311,81 @@ def score_for(evaluation: Evaluation, scenario: str | None) -> float:
     return 100.0 * scenario_eval.points_earned / scenario_eval.points_possible
 
 
+CHECKPOINT_MARKER = "auto: "
+"""The prefix that makes a commit a checkpoint rather than tenant work.
+
+Specified in ``docs/spec/dossier.md`` and grepped for by the dossier, so
+a checkpoint keeps it and the closing commit deliberately does not: the
+closing commit is the one an operator turns into a pull request, and it
+must read like the project's own history rather than like loop exhaust.
+"""
+
+
+def _as_subject(behavior: str) -> str:
+    """Product's sentence as a commit subject: its first letter lowered.
+
+    Both repos write subjects lowercase, and ``behavior_of`` returns the
+    ``Feature:`` line as product wrote it -- sentence-capitalized. Lowering
+    one letter is the whole of the transformation, deliberately: see
+    ``closing_label`` for why nothing here tries to re-voice the sentence.
+    """
+    return behavior[:1].lower() + behavior[1:]
+
+
+def _iteration_subject(adapter, scenario: str | None, number: int) -> str:
+    behavior = adapter.behavior_of(scenario or "")
+    if behavior:
+        return f"{CHECKPOINT_MARKER}{_as_subject(behavior)}, iteration {number}"
+    return f"{CHECKPOINT_MARKER}iteration {number}"
+
+
+def checkpoint_label(
+    adapter, *, scenario: str | None, number: int, score: float, action: str
+) -> str:
+    """The subject and body of an iteration checkpoint.
+
+    Two things the old label got wrong. It named no scenario, so two
+    scenarios converging in one afternoon produced indistinguishable
+    subjects. And it carried a bare percentage, which reads as what the
+    commit achieved -- while the number available at checkpoint time is
+    the score the build was *answering*. The work in the commit is scored
+    in the next iteration, under the next number. So the score moves into
+    a body that says which score it is, and stays out of the subject.
+    """
+    body = f"scored {score:.1f}% before this build; {action}"
+    return f"{_iteration_subject(adapter, scenario, number)}\n\n{body}"
+
+
+def closing_label(
+    adapter,
+    *,
+    scenario: str | None,
+    score: float,
+    iterations: int,
+    rubric_version: str = "",
+) -> str:
+    """The subject and body of the commit a converged run closes with.
+
+    Convergence used to commit nothing and report the previous checkpoint
+    as its own, so the tip of a successful campaign was labelled with a
+    failing score and no commit anywhere carried the final one.
+
+    The subject is the scenario's ``Feature:`` line with its first letter
+    lowered, which is as far as this goes toward the house style: product
+    wrote that sentence, and re-voicing arbitrary English into verb-first
+    form with string rules would produce garbage. An operator rewording it
+    at squash time is doing a job the engine should not guess at.
+    """
+    behavior = adapter.behavior_of(scenario or "") or "a scenario"
+    subject = _as_subject(behavior)
+    against = f" against rubric v{rubric_version}" if rubric_version else ""
+    plural = "" if iterations == 1 else "s"
+    body = (
+        f"converged at {score:.1f}% after {iterations} iteration{plural}{against}"
+    )
+    return f"{subject}\n\n{body}"
+
+
 class ConvergenceLoop:
     def __init__(
         self,
@@ -470,7 +545,12 @@ class ConvergenceLoop:
                         stagnation=stagnation,
                         escalation=escalation_in,
                         action="converged",
-                        checkpoint=self.checkpointer.current(ctx),
+                        checkpoint=self._close_out(
+                            ctx,
+                            score=score,
+                            iterations=number,
+                            rubric_version=report.evaluation.rubric_version,
+                        ),
                     )
                 )
                 return ConvergenceResult(
@@ -520,7 +600,14 @@ class ConvergenceLoop:
                 )
             timeouts["builder"] = 0
             ref = self.checkpointer.checkpoint(
-                ctx, f"auto: iteration {number} ({score:.1f}%)"
+                ctx,
+                checkpoint_label(
+                    ctx.adapter,
+                    scenario=ctx.scenario,
+                    number=number,
+                    score=score,
+                    action=action,
+                ),
             )
             changed = self.checkpointer.changed_files(ctx, ref)
             raised = any(Path(f).name == BLOCKER_FILENAME for f in changed)
@@ -544,6 +631,40 @@ class ConvergenceLoop:
             converged=False, reason="exhausted", iterations=records
         )
 
+    def _close_out(
+        self,
+        ctx: LoopContext,
+        *,
+        score: float,
+        iterations: int,
+        rubric_version: str,
+    ) -> str:
+        """Commit the converged tree under a subject that names the
+        behavior, and return that commit.
+
+        Convergence used to report the previous checkpoint as its own, so
+        a campaign that ended at 100.0 left a tip commit labelled with the
+        score that prompted its last build. This is the commit an operator
+        turns into a pull request.
+
+        A checkpointer that cannot commit must not turn a converged run
+        into a traceback -- the same rule the timeout record follows -- so
+        a failure here falls back to reporting the tree as it stands.
+        """
+        try:
+            return self.checkpointer.checkpoint(
+                ctx,
+                closing_label(
+                    ctx.adapter,
+                    scenario=ctx.scenario,
+                    score=score,
+                    iterations=iterations,
+                    rubric_version=rubric_version,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - any checkpointer, any failure
+            return self.checkpointer.current(ctx)
+
     def _timeout_record(
         self,
         ctx: LoopContext,
@@ -562,7 +683,14 @@ class ConvergenceLoop:
         ref, changed = "", []
         try:
             ref = self.checkpointer.checkpoint(
-                ctx, f"auto: iteration {number} timed out ({score:.1f}%)"
+                ctx,
+                checkpoint_label(
+                    ctx.adapter,
+                    scenario=ctx.scenario,
+                    number=number,
+                    score=score,
+                    action="builder timed out",
+                ),
             )
             changed = self.checkpointer.changed_files(ctx, ref)
         except Exception:  # noqa: BLE001 - any checkpointer, any failure

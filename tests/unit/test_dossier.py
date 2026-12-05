@@ -210,11 +210,20 @@ class TestAssembleDossier:
         (adapter.root / "a.txt").write_text("x")
         subprocess.run(["git", "add", "-A"], cwd=adapter.root, check=True)
         subprocess.run(
-            ["git", "commit", "-q", "-m", "auto: iteration 1 (50.0%)"],
+            ["git", "commit", "-q", "-m", "auto: notes_page, iteration 1"],
+            cwd=adapter.root, check=True,
+        )
+        # a converged run's closing commit carries no marker, because it is
+        # the operator's to turn into a pull request and not loop exhaust
+        (adapter.root / "b.txt").write_text("y")
+        subprocess.run(["git", "add", "-A"], cwd=adapter.root, check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "notes_page holds a note"],
             cwd=adapter.root, check=True,
         )
         bundle = assemble_dossier(adapter, state)
-        assert bundle["checkpoints"][0]["subject"] == "auto: iteration 1 (50.0%)"
+        subjects = [c["subject"] for c in bundle["checkpoints"]]
+        assert subjects == ["auto: notes_page, iteration 1"]
 
 
 class TestDossierCli:

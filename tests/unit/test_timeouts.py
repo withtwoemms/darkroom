@@ -269,7 +269,10 @@ class TestLoopRecordsTheOutcome:
         # the score the judge did give is kept, not replaced by a zero
         assert record.score == 25.0
         # and the builder's partial work is committed, not abandoned
-        assert checkpointer.labels[0] == "auto: iteration 1 timed out (25.0%)"
+        assert checkpointer.labels[0] == (
+            "auto: notes_page, iteration 1\n\n"
+            "scored 25.0% before this build; builder timed out"
+        )
         assert record.changed_files == ["app.py"]
 
     def test_two_consecutive_timeouts_of_one_role_end_the_campaign(self, tmp_path):

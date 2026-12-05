@@ -138,7 +138,16 @@ def test_full_automated_convergence(tmp_path, capsys, monkeypatch):
     log = subprocess.run(
         ["git", "log", "--oneline"], cwd=project, capture_output=True, text=True
     ).stdout
-    assert "auto: iteration 1 (50.0%)" in log
+    # the tenant has no spec glob, so a scenario names itself
+    assert "auto: answer_flow, iteration 1" in log
+    # and a converged run closes with a commit that carries the final score
+    # under a subject with no marker: this is the one that becomes a PR
+    tip = subprocess.run(
+        ["git", "log", "-1", "--format=%s%n%b"],
+        cwd=project, capture_output=True, text=True,
+    ).stdout
+    assert tip.startswith("answer_flow\n")
+    assert "converged at 100.0% after 2 iterations against rubric v1" in tip
     # the gate ratchets in the home, so there is nothing in the tenant to commit
     assert "auto: records gate" not in log
 
