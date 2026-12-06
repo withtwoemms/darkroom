@@ -15,6 +15,7 @@ without rebuilding the thing that produced it.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -75,6 +76,10 @@ class AdapterAssessor:
                 notes=str(exc),
             )
 
+        # what was newest before the hook ran, so a hook that produces
+        # nothing cannot pass off an older run as its own work
+        before = self._run_identity(self._newest_manifest(adapter))
+
         completed = subprocess.run(
             ["/bin/sh", "-c", command],
             cwd=adapter.root,
@@ -94,9 +99,50 @@ class AdapterAssessor:
                 manifest_path=None,
                 tests_passed=tests_passed,
                 verify_ok=False,
-                notes="no run manifest found after test command"
-                + (f"; test output: {output_tail}" if output_tail else ""),
+                notes="the capture hook produced no run at all"
+                + (f"; capture output: {output_tail}" if output_tail else ""),
             )
+
+        # The hook ran and the newest run is the one that was already
+        # there. Scoring it would score a tree the hook never examined --
+        # six iterations of one campaign were spent re-scoring a healthy
+        # run belonging to a different scenario, because the hook had been
+        # wired to a unit suite that passed and wrote nothing.
+        if self._run_identity(manifest_path) == before:
+            return Assessment(
+                manifest_path=None,
+                tests_passed=tests_passed,
+                verify_ok=False,
+                notes=(
+                    "the capture hook produced no new run, so the newest "
+                    f"evidence ({manifest_path.parent.name}) predates it; "
+                    "a judge would have re-scored it. Check that "
+                    f"[commands] {adapter.capture_key} runs the exam and "
+                    "not the project's unit suite"
+                    + (f"; capture output: {output_tail}" if output_tail else "")
+                ),
+            )
+
+        # A run that exists but does not hold the selected scenario is
+        # somebody else's evidence, and the same defect wearing a hat.
+        if ctx.scenario:
+            present = self._scenarios_in(manifest_path)
+            if present and ctx.scenario not in present:
+                return Assessment(
+                    manifest_path=None,
+                    tests_passed=tests_passed,
+                    verify_ok=False,
+                    notes=(
+                        f"the newest run ({manifest_path.parent.name}) does "
+                        f"not contain '{ctx.scenario}'; it holds "
+                        f"{', '.join(sorted(present))}"
+                        + (
+                            f"; capture output: {output_tail}"
+                            if output_tail
+                            else ""
+                        )
+                    ),
+                )
 
         return verified_assessment(
             adapter,
@@ -109,6 +155,42 @@ class AdapterAssessor:
                 else ""
             ),
         )
+
+    @staticmethod
+    def _run_identity(manifest_path: Path | None) -> tuple | None:
+        """What makes a run distinguishable from the one before it.
+
+        Path plus mtime rather than a timestamp taken around the hook:
+        comparing against a clock reading needs a tolerance, and a run
+        written inside the same filesystem tick as that reading would be
+        judged stale. Comparing what was newest before against what is
+        newest after needs no tolerance at all.
+        """
+        if manifest_path is None:
+            return None
+        try:
+            return (str(manifest_path), manifest_path.stat().st_mtime_ns)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _scenarios_in(manifest_path: Path) -> set[str]:
+        """The scenario names a run holds, empty if it cannot be read.
+
+        Unreadable means silent here on purpose: this check exists to
+        catch evidence belonging to another scenario, and a manifest the
+        loader rejects is a different failure that verify already reports.
+        """
+        try:
+            data = json.loads(manifest_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return set()
+        names = set()
+        for entry in data.get("scenarios", []):
+            name = entry.get("name") or entry.get("scenario")
+            if name:
+                names.add(name)
+        return names
 
     @staticmethod
     def _newest_manifest(adapter) -> Path | None:
