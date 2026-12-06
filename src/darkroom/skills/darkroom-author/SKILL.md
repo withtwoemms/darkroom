@@ -46,13 +46,24 @@ build exposes.
    `command` step, a `screenshot`, or any step with an `expect` table.
    A bare `goto`/`click`/`fill` gates the run but gives the judge
    nothing; `darkroom audit` refuses it.
-4. **Witness absence with a positive.** "The handle field is gone" is
-   not a selector that fails to appear — it is a state attribute that
-   *does* (`#notes li[data-archived="true"]`), or a count that
-   resolves to zero (`curl … | grep -c` expecting exit 1), or an
-   `http` read whose body an `assert` inspects. A once-shown surface
-   (a notice dismissed on view) is witnessed on the render that shows
-   it and on the next render that does not — both positively.
+4. **Absence is asserted, and never alone.** `selector_absent` and
+   `body_lacks` *(drive-scripts 1.11)* say a thing is not there.
+   Neither waits, so a browser step needs an expectation beside them
+   that settles the page, and darkroom refuses such a step rather
+   than let it pass on a page that had not rendered. Pick a settler
+   that holds either way: an empty `<ul>` has no height and is
+   therefore *not visible*, so the container a row is absent from is
+   the worst settler for that row's absence — use the form, the
+   heading, a `body_contains`. Name a surface
+   the build publishes (`#notes li[data-archived="true"]`, not
+   `#nothing-like-this`): an absence of something that could never
+   have appeared is zero compared to zero, and `darkroom audit`
+   cross-checks an absent selector like any other. Before 1.11
+   absence was written as a state attribute that *does* appear or a
+   count resolving to zero; both still work, and a count is still
+   the right shape when the claim is "exactly two". A once-shown
+   surface (a notice dismissed on view) is witnessed on the render
+   that shows it and on the next render that does not.
 5. **Follow a link to prove it leads somewhere.** `selector_visible`
    proves presence; `url_contains` after a `click` proves the door
    opens. The judge docked a point on an identical build for "leads

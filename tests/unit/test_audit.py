@@ -182,6 +182,44 @@ expect = { no_overlap = ".page-header > *", no_page_overflow = true }
 """
 
 
+class TestAbsenceWithoutSettle:
+    """#140: the absence forms do not wait, so a browser step with nothing
+    to settle the page asserts an absence of a page that had not rendered —
+    and passes. The engine refuses it; the audit says so for free."""
+
+    def _script(self, expect: dict) -> dict:
+        return {"step": [{"name": "the_list", "kind": "screenshot", "expect": expect}]}
+
+    def test_absence_alone_is_an_error(self):
+        from darkroom.audit import _absence_without_settle
+
+        findings = _absence_without_settle(
+            "expiry", self._script({"selector_absent": "#notes li"})
+        )
+        assert len(findings) == 1
+        assert findings[0].code == "absence-without-settle"
+        assert findings[0].severity == "error"
+        assert "['selector_absent']" in findings[0].message
+
+    def test_a_settling_expectation_beside_it_is_fine(self):
+        from darkroom.audit import _absence_without_settle
+
+        assert _absence_without_settle(
+            "expiry",
+            self._script({"selector_visible": "#notes", "selector_absent": "#notes li"}),
+        ) == []
+
+    def test_a_transcript_step_is_not_asked_to_settle_anything(self):
+        from darkroom.audit import _absence_without_settle
+
+        script = {
+            "step": [
+                {"name": "read", "kind": "http", "expect": {"body_lacks": "Traceback"}}
+            ]
+        }
+        assert _absence_without_settle("expiry", script) == []
+
+
 class TestGeometricExpectations:
     """Geometry (drive-scripts 1.9) needs a live page. The engine refuses
     it on an http or command step, which costs a run to learn; the audit

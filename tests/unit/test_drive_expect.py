@@ -41,8 +41,11 @@ class TestExpectWitness:
 class _Page:
     """The slice of a Playwright page the browser evaluator touches."""
 
-    def __init__(self, title="t", url="http://x/a", content="<b>hi</b>", visible=True):
+    def __init__(
+        self, title="t", url="http://x/a", content="<b>hi</b>", visible=True, matches=1
+    ):
         self._title, self.url, self._content, self._visible = title, url, content, visible
+        self._matches = matches
 
     def title(self):
         return self._title
@@ -63,6 +66,9 @@ class _Page:
 
         class _Locator:
             first = _First()
+
+            def count(self):
+                return page._matches
 
         return _Locator()
 
@@ -137,6 +143,93 @@ class TestBrowserExpectWitness:
         page = _Navigating()
         detail, found = _evaluate_browser_expect({"title_contains": "Relay"}, page, None)
         assert detail is None and found == {"title": "Relay Notes"}
+
+
+class TestAbsence:
+    """#140: every expectation asserted that something *is* so, and the sharp
+    half of a great many scenarios is a negative — a refusal that stored
+    nothing, a revoked session that can no longer read the thing."""
+
+    def test_a_transcript_body_can_be_required_to_lack_something(self):
+        transcript = {"response": {"status": 200, "body": "two rows"}}
+        detail, found = _evaluate_expect(
+            {"status": 200, "body_lacks": "nobody@example.test"}, transcript
+        )
+        assert detail is None
+        # the needle travels in the witness: an absence whose record does
+        # not say what was looked for is an absence of evidence
+        assert found["body_lacks"] == {
+            "needle": "nobody@example.test", "absent": True
+        }
+
+    def test_a_present_needle_fails_and_is_recorded(self):
+        transcript = {"response": {"status": 200, "body": "nobody@example.test"}}
+        detail, found = _evaluate_expect(
+            {"body_lacks": "nobody@example.test"}, transcript
+        )
+        assert "which it must not" in detail
+        assert found["body_lacks"]["absent"] is False
+
+    def test_command_stdout_is_the_body_too(self):
+        detail, _ = _evaluate_expect(
+            {"body_lacks": "Traceback"}, {"exit_code": 0, "stdout": "Traceback (most"}
+        )
+        assert detail is not None
+
+    def test_selector_absent_needs_a_live_page(self):
+        with pytest.raises(DriveError, match="selector_absent needs a live page"):
+            _evaluate_expect({"selector_absent": "#x"}, {"response": {"status": 200}})
+
+    def test_a_selector_matching_nothing_is_absent(self):
+        page = _Page(content="<ul id='rows'></ul>", matches=0)
+        detail, found = _evaluate_browser_expect(
+            {"selector_visible": "#rows", "selector_absent": "#rows li"}, page, None
+        )
+        assert detail is None
+        assert found["selector_absent"] == {"selector": "#rows li", "matched": 0}
+
+    def test_a_selector_that_matches_fails_with_its_count(self):
+        page = _Page(matches=2)
+        detail, found = _evaluate_browser_expect(
+            {"selector_visible": "#rows", "selector_absent": "#rows li"}, page, None
+        )
+        assert "matches 2 element(s)" in detail
+        assert found["selector_absent"]["matched"] == 2
+
+    def test_absence_alone_is_refused_rather_than_passed(self):
+        # nothing in the step settles the page, so the absence would be
+        # asserted of a page that may not have rendered -- a vacuous pass,
+        # which is the one outcome an absence assertion must not have
+        with pytest.raises(DriveError, match="settles the page first"):
+            _evaluate_browser_expect({"selector_absent": "#rows li"}, _Page(), None)
+        with pytest.raises(DriveError, match="settles the page first"):
+            _evaluate_browser_expect({"body_lacks": "Traceback"}, _Page(), None)
+
+    def test_a_settling_expectation_of_any_kind_is_enough(self):
+        page = _Page(content="<b>hi</b>", matches=0)
+        for settling in ({"body_contains": "hi"}, {"url_contains": "/a"}):
+            detail, _ = _evaluate_browser_expect(
+                {**settling, "selector_absent": "#gone"}, page, None
+            )
+            assert detail is None
+
+    def test_a_page_body_can_be_required_to_lack_something(self):
+        page = _Page(content="<pre>Traceback (most recent call last)</pre>")
+        detail, found = _evaluate_browser_expect(
+            {"selector_visible": "pre", "body_lacks": "Traceback"}, page, None
+        )
+        assert "which it must not" in detail
+        assert found["body_lacks"]["absent"] is False
+
+    def test_an_earlier_failure_is_not_overtaken_by_the_absence(self):
+        # the positives settle the page; if one of them failed there is
+        # nothing settled to assert an absence of
+        page = _Page(title="other", matches=0)
+        detail, found = _evaluate_browser_expect(
+            {"title_contains": "expected", "selector_absent": "#gone"}, page, None
+        )
+        assert "does not contain" in detail
+        assert "selector_absent" not in found
 
 
 class _Ctx:

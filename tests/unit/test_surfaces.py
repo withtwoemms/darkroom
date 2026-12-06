@@ -145,6 +145,20 @@ class TestTouched:
         kinds = [s.kind for s in touched_surfaces(tomllib.loads(EXPOSURE))]
         assert kinds == ["route", "route", "route", "page", "selector", "selector", "command"]
 
+    def test_an_absent_selector_is_touched_too(self):
+        # #140: naming the surface is what keeps the absence from passing
+        # vacuously -- a row that must not be there is only a claim if the
+        # build publishes such rows at all
+        absent = """
+[[step]]
+name = "the_refusal_stored_nothing"
+kind = "screenshot"
+expect = { selector_visible = "#notes", selector_absent = '#notes li[data-note-author="nobody"]' }
+"""
+        touched = [str(s) for s in touched_surfaces(tomllib.loads(EXPOSURE + absent))]
+        assert "#notes" in touched
+        assert '#notes li[data-note-author="nobody"]' in touched
+
 
 class TestCrossCheck:
     def test_matching_exposure_is_clean(self):

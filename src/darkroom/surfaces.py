@@ -256,9 +256,19 @@ def touched_surfaces(script: dict) -> list[Surface]:
                 _add(selector(sel))
         elif kind == "command" and _is_command_surface(step.get("cmd", "")):
             _add(command(step["cmd"]))
-        visible = step.get("expect", {}).get("selector_visible")
+        expect = step.get("expect", {})
+        visible = expect.get("selector_visible")
         if visible:
             _add(selector(visible))
+        # An absence names a surface too, and naming it is what keeps the
+        # assertion from passing vacuously: ``[data-row][data-name="X"]``
+        # must be absent, which is only meaningful if the build publishes
+        # [data-row] and [data-name] at all. A value narrowed to a state
+        # collapses onto the attribute, so the match is against the same
+        # publication the positive form would use.
+        absent = expect.get("selector_absent")
+        if absent:
+            _add(selector(absent))
     return seen
 
 

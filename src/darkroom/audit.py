@@ -285,6 +285,43 @@ def dumps_redundancy(report: list[Redundancy]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _absence_without_settle(scenario: str, script: dict) -> list[AuditFinding]:
+    """An absence asserted of a page nothing settled first.
+
+    ``selector_absent`` and ``body_lacks`` do not wait, so a browser step
+    whose only claim is an absence asserts it of a page that may not have
+    rendered — and passes. The engine refuses such a step at run time;
+    this says so for free, before a container boots.
+    """
+    from darkroom.drive import (
+        ABSENCE_EXPECTATIONS,
+        BROWSER_STEP_KINDS,
+        SETTLING_EXPECTATIONS,
+    )
+
+    findings: list[AuditFinding] = []
+    for step in script.get("step", []):
+        if step.get("kind") not in BROWSER_STEP_KINDS:
+            continue
+        expect = step.get("expect") or {}
+        claimed = [key for key in ABSENCE_EXPECTATIONS if key in expect]
+        if not claimed or any(key in expect for key in SETTLING_EXPECTATIONS):
+            continue
+        findings.append(
+            AuditFinding(
+                "error",
+                scenario,
+                f"step '{step.get('name', '?')}' asserts {sorted(claimed)} and "
+                "nothing settles the page first — pair it with a "
+                "selector_visible on the container, a body_contains, or a "
+                "url_contains, or the absence passes on a page that had not "
+                "rendered",
+                "absence-without-settle",
+            )
+        )
+    return findings
+
+
 def audit(
     vault: RubricVault,
     drives_dir: Path,
@@ -369,6 +406,7 @@ def audit(
         if selected is not None and scenario not in selected:
             continue
         findings.extend(_geometry_findings(scenario, script))
+        findings.extend(_absence_without_settle(scenario, script))
     return findings
 
 

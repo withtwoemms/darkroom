@@ -162,6 +162,88 @@ class TestBrowserDrive:
         shot = next(i for i in items if i.kind == "screenshot")
         assert (manifest_path.parent / shot.path).stat().st_size > 0
 
+    def test_absence_against_a_live_page(self, tenant, monkeypatch):
+        """#140, drive-scripts 1.11: an empty list is a claim, and a list
+        with something in it must fail the same claim.
+
+        The settler here is the form rather than ``#notes`` itself: an
+        empty ``<ul>`` has no height, so the container a thing is absent
+        from is exactly the element that may not be visible while it is
+        absent. Settle on something that is there either way.
+        """
+        adapter, drives = tenant
+        monkeypatch.delenv("EVIDENCE_MODE", raising=False)
+        monkeypatch.delenv("EVIDENCE_DIR", raising=False)
+        _exposure(drives, "nothing_is_listed_yet").write_text(textwrap.dedent("""
+            scenario = "nothing_is_listed_yet"
+
+            [[step]]
+            name = "open_an_empty_notebook"
+            kind = "goto"
+            url = "{base_url}/"
+            expect = { status = 200, selector_visible = "#note-form", selector_absent = "#notes li", body_lacks = "buy film" }
+        """))
+        _exposure(drives, "a_saved_note_is_there").write_text(textwrap.dedent("""
+            scenario = "a_saved_note_is_there"
+
+            [[step]]
+            name = "open_the_notebook"
+            kind = "goto"
+            url = "{base_url}/"
+            expect = { status = 200, selector_visible = "#note-form" }
+
+            [[step]]
+            name = "write_note"
+            kind = "fill"
+            fields = { "#note-text" = "buy film" }
+
+            [[step]]
+            name = "save_note"
+            kind = "click"
+            selector = "#save"
+            expect = { selector_visible = "#notes li" }
+
+            [[step]]
+            name = "claim_it_is_not_there"
+            kind = "screenshot"
+            expect = { selector_visible = "#notes", selector_absent = "#notes li" }
+        """))
+
+        empty = drive(
+            adapter, drives, scenario="nothing_is_listed_yet", containers_mode="off"
+        )
+        assert empty.ok, [
+            (s.name, s.detail) for r in empty.results for s in r.steps if not s.ok
+        ]
+
+        saved = drive(
+            adapter, drives, scenario="a_saved_note_is_there", containers_mode="off"
+        )
+        assert not saved.ok
+        failed = [s for r in saved.results for s in r.steps if not s.ok]
+        assert [s.name for s in failed] == ["claim_it_is_not_there"]
+        assert "matches 1 element(s)" in failed[0].detail
+
+    def test_an_absence_with_nothing_to_settle_the_page_is_refused(
+        self, tenant, monkeypatch
+    ):
+        adapter, drives = tenant
+        monkeypatch.delenv("EVIDENCE_MODE", raising=False)
+        monkeypatch.delenv("EVIDENCE_DIR", raising=False)
+        _exposure(drives, "absence_alone").write_text(textwrap.dedent("""
+            scenario = "absence_alone"
+
+            [[step]]
+            name = "open_the_notebook"
+            kind = "goto"
+            url = "{base_url}/"
+            expect = { selector_absent = "#notes li" }
+        """))
+        report = drive(adapter, drives, containers_mode="off")
+        assert not report.ok
+        detail = [s.detail for r in report.results for s in r.steps if not s.ok][0]
+        assert "settles the page first" in detail
+
     def test_record_captures_screencast(self, tenant, monkeypatch):
         adapter, drives = tenant
         monkeypatch.delenv("EVIDENCE_MODE", raising=False)
