@@ -69,11 +69,11 @@ class TestAdapterAssessor:
         assessment = AdapterAssessor().assess(ctx)
         assert assessment.manifest_path == new / "manifest.json"
 
-    def test_missing_test_command(self, tmp_path):
+    def test_missing_capture_command(self, tmp_path):
         adapter = loads_adapter('[project]\nname = "p"', root=tmp_path)
         assessment = AdapterAssessor().assess(LoopContext(adapter=adapter))
         assert not assessment.tests_passed
-        assert "test" in assessment.notes
+        assert "capture" in assessment.notes
 
 
 class TestGitCheckpointer:

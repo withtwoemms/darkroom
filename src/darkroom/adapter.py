@@ -31,6 +31,15 @@ else:  # pragma: no cover - exercised only on 3.10
 CURRENT_ADAPTER_SCHEMA_VERSION = "1.0"
 ADAPTER_FILENAME = "darkroom.toml"
 
+CAPTURE_COMMAND = "capture"
+"""The command that produces the evidence run a judge scores."""
+
+LEGACY_CAPTURE_COMMAND = "test"
+"""What the capture hook used to be called. Still honored, because a
+project whose hook silently stopped being read would hit the very defect
+the rename prevents -- a passing suite, no evidence, and a judge scoring
+whatever run was already on disk."""
+
 
 @dataclass(frozen=True)
 class ServiceSpec:
@@ -110,6 +119,42 @@ class ProjectAdapter:
             raise ValueError(
                 f"command '{name}' needs a value for {{{exc.args[0]}}}"
             ) from None
+
+    @property
+    def capture_key(self) -> str | None:
+        """Which declared command is the capture hook, or None.
+
+        The hook produces the evidence run a judge scores. It was called
+        ``test``, which named the wrong thing: every project already has
+        a thing called test and it is the unit suite, so the natural
+        mapping -- ``test = "make test"`` -- is wrong in a way that costs
+        a whole campaign, because the suite passes, writes no evidence,
+        and the judge re-scores whatever run was already on disk.
+
+        ``capture`` is the name now. ``test`` still works, because a
+        silent stop would reproduce the exact failure this rename exists
+        to prevent, and preflight says so.
+        """
+        for key in (CAPTURE_COMMAND, LEGACY_CAPTURE_COMMAND):
+            if key in self.commands:
+                return key
+        return None
+
+    @property
+    def capture_template(self) -> str:
+        """The capture hook's unsubstituted template, empty if undeclared."""
+        key = self.capture_key
+        return self.commands[key] if key else ""
+
+    def capture_command(self, **substitutions) -> str:
+        """The capture hook with its ``{placeholders}`` substituted."""
+        key = self.capture_key
+        if key is None:
+            raise KeyError(
+                f"no '{CAPTURE_COMMAND}' command is declared in "
+                f"{ADAPTER_FILENAME}; nothing can produce evidence"
+            )
+        return self.command(key, **substitutions)
 
     def spec_files(self) -> list[Path]:
         return sorted(self.root.glob(self.spec_glob)) if self.spec_glob else []

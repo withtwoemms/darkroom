@@ -57,7 +57,7 @@ def verified_assessment(
 
 
 class AdapterAssessor:
-    """Runs the adapter's ``test`` command and verifies the newest run."""
+    """Runs the adapter's capture hook and verifies the newest run."""
 
     def __init__(self, timeout: float = 1800):
         self.timeout = timeout
@@ -66,7 +66,7 @@ class AdapterAssessor:
         adapter = ctx.adapter
         substitutions = {"scenario": ctx.scenario} if ctx.scenario else {}
         try:
-            command = adapter.command("test", **substitutions)
+            command = adapter.capture_command(**substitutions)
         except (KeyError, ValueError) as exc:
             return Assessment(
                 manifest_path=None,

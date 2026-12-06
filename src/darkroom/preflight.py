@@ -14,7 +14,12 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from darkroom.adapter import ProjectAdapter, load_adapter
+from darkroom.adapter import (
+    CAPTURE_COMMAND,
+    LEGACY_CAPTURE_COMMAND,
+    ProjectAdapter,
+    load_adapter,
+)
 from darkroom.contract import load_contract
 from darkroom.verify import Finding
 
@@ -44,12 +49,46 @@ def _stem_key(path: Path) -> str:
 
 
 def _check_commands(adapter: ProjectAdapter, findings: list[Finding]) -> None:
-    if "test" not in adapter.commands:
+    if adapter.capture_key is None:
         findings.append(
             Finding(
                 severity="error",
                 code="missing-command",
-                message="no 'test' command declared; nothing can produce evidence",
+                message=(
+                    f"no '{CAPTURE_COMMAND}' command declared; nothing can "
+                    "produce evidence"
+                ),
+            )
+        )
+        return
+    # the legacy name is honored and said out loud. Silence here is what
+    # let a tenant wire its unit suite to the hook and spend a whole
+    # campaign scoring a run it never produced
+    if adapter.capture_key == LEGACY_CAPTURE_COMMAND:
+        findings.append(
+            Finding(
+                severity="warning",
+                code="legacy-capture-command",
+                message=(
+                    f"[commands] {LEGACY_CAPTURE_COMMAND} is now [commands] "
+                    f"{CAPTURE_COMMAND}. This hook produces the evidence a "
+                    "judge scores; it is not the project's unit suite"
+                ),
+            )
+        )
+    elif LEGACY_CAPTURE_COMMAND in adapter.commands:
+        # both declared: which one runs is not something a reader should
+        # have to infer, so say it rather than pick quietly
+        findings.append(
+            Finding(
+                severity="warning",
+                code="ambiguous-capture-command",
+                message=(
+                    f"[commands] {CAPTURE_COMMAND} and [commands] "
+                    f"{LEGACY_CAPTURE_COMMAND} are both declared; "
+                    f"'{CAPTURE_COMMAND}' is the capture hook and "
+                    f"'{LEGACY_CAPTURE_COMMAND}' is ignored"
+                ),
             )
         )
 

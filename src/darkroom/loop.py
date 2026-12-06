@@ -425,7 +425,7 @@ class ConvergenceLoop:
         candidates: list[Path] = []
         if home is not None:
             candidates.append(home)
-        named = re.search(r"--drives\s+(\S+)", adapter.commands.get("test", ""))
+        named = re.search(r"--drives\s+(\S+)", adapter.capture_template)
         if named:
             candidates.append(adapter.resolve(Path(named.group(1))))
         for proofs in candidates:

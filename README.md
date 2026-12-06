@@ -96,8 +96,15 @@ name = "quicknotes"
 
 [commands]
 serve = "make serve PORT={port}"
-test = "darkroom drive"
+capture = "darkroom drive"
 ```
+
+`capture` is the hook that produces the evidence run a judge scores, so
+it runs the exam and not the project's unit suite. Wiring it to the unit
+suite is the one configuration mistake that costs a whole campaign: the
+suite passes, writes no evidence, and the judge re-scores whatever run
+was already on disk. It was called `test` before 0.26, which still works
+and which `darkroom preflight` now warns about.
 
 A tenant that needs a database beside the app declares it once, as a
 fact; the engine starts it once per run and gives every scenario its
