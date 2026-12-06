@@ -3,6 +3,7 @@ attribution, the queue, spend, and the fixed report shape."""
 
 import json
 import os
+import subprocess
 from datetime import datetime
 
 import pytest
@@ -85,7 +86,13 @@ def _usage_line(role, scenario, cost, at):
 
 
 @pytest.fixture()
-def project(tmp_path):
+def project(tmp_path, monkeypatch):
+    # the bundle reports what version control holds of the exam, so the
+    # home it asks about is this one rather than the operator's own
+    monkeypatch.setenv("DARKROOM_HOME", str(tmp_path / "darkroom-home"))
+    exam = tmp_path / "darkroom-home" / "projects" / "press" / "proofs" / "flow"
+    exam.mkdir(parents=True)
+    (exam / "exposure.toml").write_text('name = "flow"\n')
     root = tmp_path / "tenant"
     root.mkdir()
     adapter = loads_adapter(
@@ -189,13 +196,46 @@ class TestStates:
         assert [s["scenario"] for s in bundle["scenarios"]] == ["badge"]
 
 
+class TestTheExamsOwnHistory:
+    """A gate is only as reproducible as the exposure that set it, and for
+    all of 0.25 nothing looked (#133)."""
+
+    def test_an_unversioned_exam_is_reported(self, project):
+        adapter, state = project
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["exam"]["state"] == "unversioned"
+        text = dumps_status_markdown(bundle)
+        # loud at the top, detailed in its own section
+        assert "warning: the operator home has no history" in text
+        assert "## exam" in text
+
+    def test_a_versioned_exam_says_so_quietly(self, project, tmp_path):
+        adapter, state = project
+        home = tmp_path / "darkroom-home" / "projects" / "press"
+        for args in (
+            ["init", "-q"],
+            ["config", "user.email", "t@example.com"],
+            ["config", "user.name", "t"],
+            ["config", "commit.gpgsign", "false"],
+            ["add", "-A"],
+            ["commit", "-q", "-m", "exam"],
+        ):
+            subprocess.run(["git", "-C", str(home), *args], check=True)
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["exam"]["state"] == "versioned"
+        text = dumps_status_markdown(bundle)
+        assert "warning:" not in text
+        assert "versioned, nothing outstanding" in text
+
+
 class TestReport:
     def test_shape_is_fixed(self, project):
         adapter, state = project
         text = dumps_status_markdown(assemble_status(adapter, state, now=NOW))
         headings = [line for line in text.splitlines() if line.startswith("## ")]
         assert headings == [
-            "## convergence", "## last run", "## blocker", "## queue", "## metered equivalent",
+            "## convergence", "## last run", "## exam", "## blocker", "## queue",
+            "## metered equivalent",
         ]
         assert "3 campaign(s): 1 converged · 1 running · 1 exhausted" in text
         assert "| gate_closes | converged | 2 | 0 → 100 | 100 | 100 | $1.00 |" in text

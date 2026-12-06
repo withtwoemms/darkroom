@@ -423,7 +423,7 @@ def assemble_status(
             blocked_scenario = max(candidates)[1]
 
     gates: dict[str, dict] = {}
-    from darkroom.homedir import gates_file
+    from darkroom.homedir import exam_versioning, gates_file
 
     gates_path = gates_file(adapter)
     if gates_path.exists():
@@ -506,6 +506,9 @@ def assemble_status(
             else {"scenario": blocked_scenario, "text": blocker_text}
         ),
         "last_run": _last_run(adapter),
+        # the gates above are only as reproducible as the exam that set
+        # them, so the report says what version control holds of it
+        "exam": exam_versioning(adapter.name).as_dict(),
         "queue": _queue(state_dir),
         "metering": metering_info(),
         "spend": usage_all["totals"],
@@ -589,6 +592,9 @@ def dumps_status_markdown(bundle: dict) -> str:
     else:
         parts = [f"{counts[s]} {s}" for s in STATES if counts[s]]
         lines.append(f"{total} campaign(s): " + " · ".join(parts))
+    exam = bundle.get("exam") or {}
+    if exam.get("warning"):
+        lines.append(f"warning: {exam['warning']}")
     lines += ["", "## convergence", ""]
     if bundle["scenarios"]:
         lines.append("| scenario | state | iters | trajectory | best | gate | metered |")
@@ -631,6 +637,16 @@ def dumps_status_markdown(bundle: dict) -> str:
             f"{last['run']}: {last['green']}/{last['scenarios']} green · "
             f"selection {last['selection']} ({gate})"
         )
+    lines += ["", "## exam", ""]
+    state = exam.get("state", "unknown")
+    if state == "versioned":
+        lines.append(f"versioned, nothing outstanding ({exam.get('home')})")
+    elif state == "unknown":
+        lines.append(f"unknown — git did not answer for {exam.get('home')}")
+    else:
+        lines.append(exam.get("warning") or state)
+        for path in exam.get("uncommitted", []):
+            lines.append(f"- {path}")
     lines += ["", "## blocker", ""]
     blocker = bundle["blocker"]
     if blocker is None:

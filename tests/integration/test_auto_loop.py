@@ -126,6 +126,9 @@ def test_full_automated_convergence(tmp_path, capsys, monkeypatch):
     assert "iteration 1: 50.0" in out
     assert "iteration 2: 100.0" in out
     assert "CONVERGED after 2 iteration(s)" in out
+    # the exam is still in the tenant here, where the clean-tree refusal
+    # already covers it, so the home's hygiene warning stays quiet
+    assert "operator home" not in out
 
     # gates ratcheted on convergence, citing rubric provenance
     gates_path = tmp_path / "darkroom-home" / "projects" / "mini" / "state" / "gates.json"
@@ -164,6 +167,36 @@ def test_full_automated_convergence(tmp_path, capsys, monkeypatch):
 
     # and the fix is real
     assert (project / "app.py").read_text() == 'print("42")\n'
+
+
+def test_an_unversioned_exam_is_warned_about_twice(tmp_path, capsys, monkeypatch):
+    """#133: the loop refuses a dirty tenant and said nothing about the home.
+    The exam moves operator-side and nothing versions it — once before
+    anything is spent, and once when the gate is written."""
+    project = tmp_path / "mini"
+    _make_project(project)
+    monkeypatch.chdir(project)
+    home = tmp_path / "darkroom-home"
+    monkeypatch.setenv("DARKROOM_HOME", str(home))
+    monkeypatch.delenv("EVIDENCE_MODE", raising=False)
+    monkeypatch.delenv("EVIDENCE_DIR", raising=False)
+    # an operator config is enough to say the exam has moved out of the
+    # tenant; hook mode ignores the config itself, so what is under test
+    # here is the hygiene warning and not agent mode
+    project_home = home / "projects" / "mini"
+    project_home.mkdir(parents=True)
+    (project_home / "operator.toml").write_text("[loop]\nmax_iterations = 4\n")
+
+    code = main([
+        "auto",
+        "--scenario", "answer_flow",
+        "--judge-cmd", f"{sys.executable} judge.py {{manifest}} {{evaluation_out}} {{feedback_out}}",
+        "--build-cmd", f"{sys.executable} fixer.py {{feedback}}",
+        "--max-iter", "4",
+    ])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert out.count("warning: the operator home has no history") == 2
 
 
 def test_judge_hook_writing_nothing_aborts(tmp_path, capsys, monkeypatch):
