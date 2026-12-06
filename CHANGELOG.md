@@ -8,6 +8,62 @@ versioned independently of the package — see `ROADMAP.md`.
 
 ## [Unreleased]
 
+### Added
+
+**Absence can be asserted.** Every expectation in the engine said that
+something *is* so; none could say that something is not. The sharp half
+of a great many scenarios is the negative — a refusal that stored
+nothing, a revoked session that can no longer read the thing, a draft
+nobody but its author can see, an error page that leaks no stack trace —
+and each of those is the half where the damage lives. `body_lacks` (http,
+command, browser) and `selector_absent` (browser) say it directly.
+
+What an exposure reached for instead was a count rendered as a machine
+surface: three requests sent, one complete, and a staff list reporting
+`1` is a list the refusals never entered. It works, and it makes the
+engine's missing feature into a product change — the tenant grew an
+attribute it would not otherwise carry, and the gate came to depend on a
+particular number rather than on the absence it meant. The first thing
+reached for was worse: an unauthenticated read of every lead's name,
+email, phone and street address, so the exam could count the rows. An
+exam should not be able to talk a product into a customer-data leak
+because the alternative is unexpressible.
+
+**The absence forms do not wait, and a browser step whose only claim is
+an absence is refused by name.** Nothing can be waited for to not happen
+without picking a duration, and that duration would become the floor on
+every run using one — so they are evaluated last, after the keys that do
+wait have settled the page, and checked once. A step with nothing to
+settle it would assert an absence of a page that had not rendered, which
+passes and proves nothing, so it is refused and told what to pair with:
+a `selector_visible` on the container, a `body_contains`, a
+`url_contains`, any geometric key — one that holds whether or not the
+absent thing is there, since an empty `<ul>` has no height and is
+therefore not visible, which makes the container a row is absent from
+the worst available settler for that row's absence. `darkroom audit`
+reports an unsettled absence statically as `absence-without-settle`, so
+it costs nothing to learn. On http and command steps the
+question does not arise — a transcript is complete when it is read — and
+`selector_absent` is refused there for the same reason geometry is.
+
+`selector_absent` asks about the DOM, not visibility: an element
+rendered and hidden is a different claim, and a gate that accepted it
+would pass on a row one CSS rule from being on the page. An absent
+selector is still a surface the build must publish, and `darkroom audit`
+cross-checks it like any other — which is what keeps the assertion from
+being vacuous, since `[data-row][data-name="nobody"]` must be absent and
+that is only a claim if the build publishes such rows at all. The
+witness names what was looked for and whether it was there, because an
+absence whose record does not say what was searched for is an absence of
+evidence.
+
+`docs/spec/drive-scripts.md` goes to **1.11**, additively, and the
+author skill's "witness absence with a positive" rule is rewritten: the
+positive is now the settling expectation beside the absence rather than
+a substitute for it.
+
+## [0.26.0] - 2026-12-06
+
 ### Changed
 
 **A campaign can no longer spend its whole budget scoring nothing while
@@ -74,58 +130,6 @@ to the action the loop already computed (`built`,
 `reprinted-from-best`, `builder timed out`).
 
 ### Added
-
-**Absence can be asserted.** Every expectation in the engine said that
-something *is* so; none could say that something is not. The sharp half
-of a great many scenarios is the negative — a refusal that stored
-nothing, a revoked session that can no longer read the thing, a draft
-nobody but its author can see, an error page that leaks no stack trace —
-and each of those is the half where the damage lives. `body_lacks` (http,
-command, browser) and `selector_absent` (browser) say it directly.
-
-What an exposure reached for instead was a count rendered as a machine
-surface: three requests sent, one complete, and a staff list reporting
-`1` is a list the refusals never entered. It works, and it makes the
-engine's missing feature into a product change — the tenant grew an
-attribute it would not otherwise carry, and the gate came to depend on a
-particular number rather than on the absence it meant. The first thing
-reached for was worse: an unauthenticated read of every lead's name,
-email, phone and street address, so the exam could count the rows. An
-exam should not be able to talk a product into a customer-data leak
-because the alternative is unexpressible.
-
-**The absence forms do not wait, and a browser step whose only claim is
-an absence is refused by name.** Nothing can be waited for to not happen
-without picking a duration, and that duration would become the floor on
-every run using one — so they are evaluated last, after the keys that do
-wait have settled the page, and checked once. A step with nothing to
-settle it would assert an absence of a page that had not rendered, which
-passes and proves nothing, so it is refused and told what to pair with:
-a `selector_visible` on the container, a `body_contains`, a
-`url_contains`, any geometric key — one that holds whether or not the
-absent thing is there, since an empty `<ul>` has no height and is
-therefore not visible, which makes the container a row is absent from
-the worst available settler for that row's absence. `darkroom audit`
-reports an unsettled absence statically as `absence-without-settle`, so
-it costs nothing to learn. On http and command steps the
-question does not arise — a transcript is complete when it is read — and
-`selector_absent` is refused there for the same reason geometry is.
-
-`selector_absent` asks about the DOM, not visibility: an element
-rendered and hidden is a different claim, and a gate that accepted it
-would pass on a row one CSS rule from being on the page. An absent
-selector is still a surface the build must publish, and `darkroom audit`
-cross-checks it like any other — which is what keeps the assertion from
-being vacuous, since `[data-row][data-name="nobody"]` must be absent and
-that is only a claim if the build publishes such rows at all. The
-witness names what was looked for and whether it was there, because an
-absence whose record does not say what was searched for is an absence of
-evidence.
-
-`docs/spec/drive-scripts.md` goes to **1.11**, additively, and the
-author skill's "witness absence with a positive" rule is rewritten: the
-positive is now the settling expectation beside the absence rather than
-a substitute for it.
 
 **The home says when the exam it holds is not versioned.** `auto` has
 always refused to start on a dirty tenant — the loop checkpoints there and
