@@ -304,7 +304,10 @@ names the exam it answered — the exposure's digest and the rubric's
 version — so a verdict is never ambiguous about what it judged. The loop
 stagnation-escalates (diagnostic access, model escalation, sharper
 feedback), rolls back regressions to the best checkpoint, and ratchets
-the gates in the home's state on convergence. A red gate always means
+the gates in the home's state on convergence. A home that version
+control does not hold draws a warning at launch and again on
+convergence: a gate is only as reproducible as the exposure that set
+it. A red gate always means
 something real: rubric changes re-baseline; they never masquerade as
 regressions. Projects on the older drive-script + rubric layout keep
 working; `darkroom migrate` turns each pair into a proof folder and

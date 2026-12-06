@@ -1,5 +1,6 @@
 """Unit tests for the darkroom home."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from darkroom.homedir import (
     default_state,
     default_vault,
     ensure_project_home,
+    exam_versioning,
     find_operator_config,
     project_home,
 )
@@ -114,3 +116,80 @@ class TestHomeDefaultsInCommands:
         queue = tmp_path / "home" / "projects" / "press" / "state" / "queue" / "builder"
         assert queue.is_dir() and list(queue.glob("*.md"))
         assert not (root / ".darkroom").exists()  # nothing leaks into the tenant
+
+class TestExamVersioning:
+    """The home's own hygiene: issue #133. The tenant's dirty tree is
+    refused; an unversioned exam was not even looked at, which is backwards
+    — a scratch edit in the tenant is recoverable, and an uncommitted
+    exposure is the exam itself."""
+
+    def _home(self, tmp_path, monkeypatch) -> Path:
+        monkeypatch.setenv("DARKROOM_HOME", str(tmp_path / "home"))
+        home = ensure_project_home("p")
+        (home / "proofs" / "flow").mkdir(parents=True, exist_ok=True)
+        (home / "proofs" / "flow" / "exposure.toml").write_text('name = "flow"\n')
+        return home
+
+    def _repo(self, home: Path) -> None:
+        for args in (
+            ["init", "-q"],
+            ["config", "user.email", "t@example.com"],
+            ["config", "user.name", "t"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(["git", "-C", str(home), *args], check=True)
+
+    def _commit(self, home: Path, message: str = "exam") -> None:
+        subprocess.run(["git", "-C", str(home), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(home), "commit", "-q", "-m", message], check=True
+        )
+
+    def test_a_home_with_no_repository_has_no_history(self, tmp_path, monkeypatch):
+        home = self._home(tmp_path, monkeypatch)
+        versioning = exam_versioning("p")
+        assert versioning.state == "unversioned"
+        assert versioning.home == home
+        assert "versioned nowhere" in versioning.warning()
+
+    def test_an_uncommitted_proof_is_named(self, tmp_path, monkeypatch):
+        self._repo(self._home(tmp_path, monkeypatch))
+        versioning = exam_versioning("p")
+        assert versioning.state == "uncommitted"
+        assert versioning.proofs == ("flow",)
+        assert "1 proof(s) uncommitted" in versioning.warning()
+        assert "flow" in versioning.warning()
+
+    def test_a_committed_exam_says_nothing(self, tmp_path, monkeypatch):
+        home = self._home(tmp_path, monkeypatch)
+        self._repo(home)
+        self._commit(home)
+        versioning = exam_versioning("p")
+        assert versioning.state == "versioned"
+        assert versioning.warning() is None
+
+    def test_loop_state_does_not_count_as_the_exam(self, tmp_path, monkeypatch):
+        # state/ changes every iteration; counting it would make the warning
+        # fire after every run, and one that always fires is read past
+        home = self._home(tmp_path, monkeypatch)
+        self._repo(home)
+        self._commit(home)
+        (home / "state" / "gates.json").write_text("{}")
+        (home / "vault" / "audit.log").write_text("x\n")
+        assert exam_versioning("p").warning() is None
+
+    def test_a_home_nested_in_a_wider_repository(self, tmp_path, monkeypatch):
+        # one repo over the whole darkroom home, rather than one per project:
+        # porcelain paths then arrive repo-root-relative
+        home = self._home(tmp_path, monkeypatch)
+        root = tmp_path / "home"
+        self._repo(root)
+        versioning = exam_versioning("p")
+        assert versioning.state == "uncommitted"
+        assert versioning.proofs == ("flow",)
+        assert all(not p.startswith("projects/") for p in versioning.uncommitted)
+        assert home.is_relative_to(root)
+
+    def test_a_home_that_does_not_exist_yet(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DARKROOM_HOME", str(tmp_path / "home"))
+        assert exam_versioning("p").state == "unversioned"

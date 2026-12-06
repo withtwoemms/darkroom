@@ -25,7 +25,8 @@ graduation path for adversarial infrastructure.
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 
 
 def darkroom_home() -> Path:
@@ -122,3 +123,151 @@ def gates_file(adapter) -> Path:
     if adapter.gates_declared:
         return adapter.resolve(adapter.gates_path)
     return default_state(adapter.name) / "gates.json"
+
+
+# --- whether the exam has a history ---------------------------------------
+
+#: What the exam *is*, relative to a project's home. ``state/`` is loop
+#: output that changes every iteration and ``vault/`` holds the audit log;
+#: counting either would make the warning below fire after every run, and a
+#: warning that always fires is one the operator learns to read past.
+EXAM_MATERIAL = ("proofs", "backdrops.toml")
+
+#: ``state`` is one of: ``versioned`` (a git history holds the exam, with
+#: nothing outstanding), ``uncommitted`` (a history, but not of all of it),
+#: ``unversioned`` (no history at all), ``unknown`` (git could not answer).
+VERSIONED, UNCOMMITTED, UNVERSIONED, UNKNOWN = (
+    "versioned",
+    "uncommitted",
+    "unversioned",
+    "unknown",
+)
+
+
+@dataclass(frozen=True)
+class ExamVersioning:
+    """What version control holds of one project's exam.
+
+    The tenant's specs and surfaces go out in reviewed pull requests; the
+    exposures and rubrics that enforce them sit in the home, where for most
+    of 0.25 nothing looked. An uncommitted scratch edit in the tenant is
+    recoverable — an unversioned exposure is the exam itself.
+    """
+
+    home: Path
+    state: str
+    uncommitted: tuple[str, ...] = ()
+
+    @property
+    def proofs(self) -> tuple[str, ...]:
+        """The proof folders among the outstanding paths, named."""
+        names: list[str] = []
+        for path in self.uncommitted:
+            parts = PurePosixPath(path).parts
+            if len(parts) >= 2 and parts[0] == "proofs" and parts[1] not in names:
+                names.append(parts[1])
+        return tuple(names)
+
+    def warning(self) -> str | None:
+        """What to tell the operator, or ``None`` when there is no concern."""
+        if self.state == UNVERSIONED:
+            return (
+                f"the operator home has no history ({self.home}); the exam that "
+                "gates this project is versioned nowhere, so a converged gate "
+                "cannot be reproduced from it"
+            )
+        if self.state != UNCOMMITTED:
+            return None
+        proofs = self.proofs
+        what = (
+            f"{len(proofs)} proof(s) uncommitted in the operator home — "
+            + ", ".join(proofs)
+            if proofs
+            else f"{len(self.uncommitted)} exam path(s) uncommitted in the operator home"
+        )
+        return (
+            f"{what} ({self.home}); a converged gate whose exposure is "
+            "unversioned cannot be reproduced"
+        )
+
+    def as_dict(self) -> dict:
+        return {
+            "home": str(self.home),
+            "state": self.state,
+            "uncommitted": list(self.uncommitted),
+            "proofs": list(self.proofs),
+            "warning": self.warning(),
+        }
+
+
+def _porcelain_path(line: str) -> str:
+    """The path out of one ``git status --porcelain`` line."""
+    path = line[3:]
+    # a rename reads "old -> new"; the new name is the one that exists
+    if " -> " in path:
+        path = path.split(" -> ")[-1]
+    return path.strip().strip('"')
+
+
+def exam_versioning(project_name: str) -> ExamVersioning:
+    """Ask git what it holds of this project's exam.
+
+    Reports rather than refuses: the loop commits in the tenant, so a dirty
+    tenant would mix its checkpoints with someone's work-in-progress, while
+    an unversioned home costs reproducibility and nothing else. The two
+    deserve different answers.
+    """
+    import subprocess
+
+    home = project_home(project_name) if project_name else None
+    if home is None or not home.is_dir():
+        return ExamVersioning(home=home or Path(), state=UNVERSIONED)
+
+    def _git(*args: str) -> subprocess.CompletedProcess | None:
+        try:
+            return subprocess.run(
+                ["git", "-C", str(home), *args], capture_output=True, text=True
+            )
+        except OSError:
+            return None
+
+    inside = _git("rev-parse", "--is-inside-work-tree")
+    if inside is None:
+        return ExamVersioning(home=home, state=UNKNOWN)
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return ExamVersioning(home=home, state=UNVERSIONED)
+
+    # porcelain paths are repo-root-relative, and a home can sit anywhere
+    # inside a repo — a folder per project, or one repo over the whole home
+    prefix = ""
+    toplevel = _git("rev-parse", "--show-toplevel")
+    if toplevel is not None and toplevel.returncode == 0:
+        try:
+            rel = home.resolve().relative_to(Path(toplevel.stdout.strip()).resolve())
+        except ValueError:
+            rel = None
+        if rel is not None and str(rel) != ".":
+            prefix = rel.as_posix() + "/"
+
+    # -uall, because the collapsed form reports a whole untracked proofs/
+    # directory as one line and the warning wants the proofs named
+    dirty = _git(
+        "status", "--porcelain", "--untracked-files=all", "--", *EXAM_MATERIAL
+    )
+    if dirty is None or dirty.returncode != 0:
+        return ExamVersioning(home=home, state=UNKNOWN)
+    paths = []
+    for line in dirty.stdout.splitlines():
+        if not line.strip():
+            continue
+        path = _porcelain_path(line)
+        if prefix and path.startswith(prefix):
+            path = path[len(prefix) :]
+        if path not in paths:
+            paths.append(path)
+    outstanding = tuple(sorted(paths))
+    return ExamVersioning(
+        home=home,
+        state=UNCOMMITTED if outstanding else VERSIONED,
+        uncommitted=outstanding,
+    )

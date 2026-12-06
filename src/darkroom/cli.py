@@ -472,6 +472,22 @@ def _cmd_dossier(args) -> int:
     return 0
 
 
+def _warn_unversioned_exam(project_name: str) -> None:
+    """Say so when the exam this run is about to spend against — or has just
+    gated — is not in version control. The tenant's dirty tree is refused;
+    this one is reported, because the cost is a gate nobody can reproduce
+    rather than checkpoints mixed with someone's work in progress."""
+    from darkroom.homedir import exam_is_operator_side, exam_versioning
+
+    if not exam_is_operator_side(project_name):
+        # the quickstart's free stages keep the exam in the tenant, where the
+        # tenant's own clean-tree refusal already covers it
+        return
+    notice = exam_versioning(project_name).warning()
+    if notice:
+        print(f"warning: {notice}")
+
+
 def _cmd_auto(args) -> int:
     from darkroom.adapter import load_adapter
     from darkroom.hooks import CommandBuilder, CommandJudge
@@ -510,6 +526,7 @@ def _cmd_auto(args) -> int:
         ensure_project_home(adapter.name)
         state = default_state(adapter.name)
     ctx = LoopContext(adapter=adapter, scenario=args.scenario, state_dir=state)
+    _warn_unversioned_exam(adapter.name)
 
     if operator_path is not None and not hook_mode:
         from darkroom.agents import AgentBuilder, AgentJudge
@@ -623,6 +640,7 @@ def _cmd_auto(args) -> int:
         )
         dump_gates(new_gates, gates_path)
         print(f"gates updated: {gates_path}")
+        _warn_unversioned_exam(adapter.name)
         if not checkpointer.is_clean(ctx):
             # the gate write is loop output; the loop leaves a clean tree
             checkpointer.checkpoint(

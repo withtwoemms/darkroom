@@ -103,8 +103,15 @@ a campaign.
 ### 4. Converge runs it
 
 `darkroom-converge`, one scenario at a time. Commit both repos first:
-the loop refuses a dirty tree rather than mix its checkpoints with
+the loop refuses a dirty tenant rather than mix its checkpoints with
 uncommitted work.
+
+The home has no refusal of its own, because the loop does not commit
+there — an uncommitted exposure costs nothing *during* a run and
+everything after one, since a gate whose exam has no history cannot be
+re-derived. `auto` warns at launch and again when it writes the gate,
+and `darkroom status` reports what version control holds of the exam.
+Put the home under version control once and neither fires again.
 
 The pattern worth recognising on a scenario whose surfaces did not
 exist yet: iteration 1 builds and publishes them, the judge scores
