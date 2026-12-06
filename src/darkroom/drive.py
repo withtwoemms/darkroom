@@ -9,8 +9,8 @@ is this package, the scripts are operator-side data.
 
 Step kinds:
     http     request via the HTTP transcript producer; ``expect`` checks
-             (status / status_in / body_contains), ``save`` extracts
-             dot-path values from the JSON response body
+             (status / status_in / body_contains / body_lacks), ``save``
+             extracts dot-path values from the JSON response body
     command  run an argv/string via the command transcript producer
     keygen   Ed25519 pairs (requires the ``crypto`` extra)
     assert   a simple equality/inequality over interpolated values,
@@ -21,7 +21,9 @@ Step kinds:
     goto     navigate a real browser page (requires the ``playwright``
              extra + an installed browser); action captured as log
              evidence, ``expect`` adds title_contains / body_contains /
-             url_contains / selector_visible over the live page, and the
+             url_contains / selector_visible over the live page, the two
+             absence forms (body_lacks / selector_absent, which do not
+             wait and need a settling expectation beside them), and the
              geometric invariants (no_page_overflow / within_viewport /
              nothing_clipped / no_overlap / min_gap / max_lines) over
              its layout
@@ -291,6 +293,12 @@ def _evaluate_expect(expect: dict, transcript: dict) -> tuple[str | None, dict]:
     """Evaluate expectations over a transcript: (failure detail or None,
     what was found for each checked key). The found table is the witness —
     an enforced check the judge cannot see is not evidence."""
+    if "selector_absent" in expect:
+        raise DriveError(
+            "selector_absent needs a live page: give it to a browser step "
+            "(goto, click, fill, screenshot). A transcript has no selectors, "
+            "so body_lacks is the absence an http or command step can assert"
+        )
     misapplied = [key for key in GEOMETRIC_EXPECTATIONS if key in expect]
     if misapplied:
         # geometry needs a live page to measure; silently ignoring the key
@@ -320,6 +328,15 @@ def _evaluate_expect(expect: dict, transcript: dict) -> tuple[str | None, dict]:
         found["body_contains"] = expect["body_contains"] in body
         if not found["body_contains"]:
             return f"body does not contain '{expect['body_contains']}'", found
+    if "body_lacks" in expect:
+        body = response.get("body", transcript.get("stdout", ""))
+        needle = expect["body_lacks"]
+        absent = needle not in body
+        # the needle travels in the witness: an absence whose record does
+        # not say what was searched for is an absence of evidence
+        found["body_lacks"] = {"needle": needle, "absent": absent}
+        if not absent:
+            return f"body contains '{needle}', which it must not", found
     if "location_contains" in expect:
         location = _header(response.get("headers", {}), "location")
         found["location"] = location
@@ -639,6 +656,25 @@ GEOMETRIC_EXPECTATIONS: tuple[str, ...] = (
     "no_overlap",
     "min_gap",
     "max_lines",
+)
+
+#: Expectations that assert something is *not* there. They do not wait:
+#: nothing can be waited for to not happen without picking a duration, and
+#: whatever duration were picked would become the floor on every run using
+#: one. They are evaluated last instead, after the step's other
+#: expectations have settled the page.
+ABSENCE_EXPECTATIONS: tuple[str, ...] = ("selector_absent", "body_lacks")
+
+#: Expectations that settle a browser page by waiting for it: a step whose
+#: only claim is an absence has nothing to settle it, and would pass on a
+#: page that had not finished loading. Geometry counts, since it waits for
+#: the document's fonts and for the selector to resolve.
+SETTLING_EXPECTATIONS: tuple[str, ...] = (
+    "title_contains",
+    "url_contains",
+    "body_contains",
+    "selector_visible",
+    *GEOMETRIC_EXPECTATIONS,
 )
 
 _GEOMETRY_TOLERANCE = 1.0
@@ -1403,7 +1439,59 @@ def _evaluate_browser_expect(
             return f"selector '{selector}' is not visible", found
     detail, geometry = _evaluate_geometry(expect, page)
     found.update(geometry)
-    return detail, found
+    if detail is not None:
+        return detail, found
+    # Last, and only now: the page has been settled by whatever waited
+    # above, so an absence is being asserted of a page that finished
+    # rendering rather than of one that had not started.
+    return _evaluate_absence(expect, page, found)
+
+
+def _evaluate_absence(expect: dict, page, found: dict) -> tuple[str | None, dict]:
+    """Assert that something is not there — checked once, with no wait.
+
+    A browser step whose only claim is an absence is refused rather than
+    passed: there is nothing in it to settle the page, and an absence
+    assertion that passes on a page which had not finished loading is a
+    gate that proves nothing.
+    """
+    claimed = [key for key in ABSENCE_EXPECTATIONS if key in expect]
+    if not claimed:
+        return None, found
+    if not any(key in expect for key in SETTLING_EXPECTATIONS):
+        raise DriveError(
+            f"{sorted(claimed)} assert absence and do not wait, so this step "
+            "needs an expectation that settles the page first — a "
+            "selector_visible on the container the thing is absent from, or a "
+            "body_contains. Without one the absence is asserted of a page "
+            "that may not have rendered yet, and passes vacuously"
+        )
+    if "body_lacks" in expect:
+        needle = expect["body_lacks"]
+        absent = needle not in _settled(page.content)
+        found["body_lacks"] = {"needle": needle, "absent": absent}
+        if not absent:
+            return f"page body contains '{needle}', which it must not", found
+    if "selector_absent" in expect:
+        selector = expect["selector_absent"]
+        try:
+            matched = page.locator(selector).count()
+        except Exception as exc:
+            found["selector_absent"] = {
+                "selector": selector, "error": str(exc).splitlines()[0]
+            }
+            return f"selector '{selector}' could not be counted", found
+        found["selector_absent"] = {"selector": selector, "matched": matched}
+        if matched:
+            # the DOM, not visibility: an element rendered and hidden is a
+            # different claim, and a gate that accepted it would pass on a
+            # row one CSS rule away from being on the page
+            return (
+                f"selector '{selector}' matches {matched} element(s), and must "
+                "match none",
+                found,
+            )
+    return None, found
 
 
 def _check_browser_expect(expect: dict, page, status: int | None) -> str | None:

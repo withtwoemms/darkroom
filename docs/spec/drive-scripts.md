@@ -1,6 +1,6 @@
 # Drive Scripts
 
-**Format:** TOML · **Schema version:** 1.10 · **File:** the exposure of a
+**Format:** TOML · **Schema version:** 1.11 · **File:** the exposure of a
 [proof](proofs.md), `proofs/<scenario>/exposure.toml`.
 
 > **The standalone `.drive.toml` file is retired since darkroom 0.21.**
@@ -267,6 +267,8 @@ An `expect` table may check:
 | `no_overlap` *(1.9)* | browser steps | no two elements matching the selector intersect by more than 1px on both axes |
 | `min_gap` *(1.10)* | browser steps | no two elements matching the selector come within `px` of each other |
 | `max_lines` *(1.10)* | browser steps | a matching element's rendered text occupies no more than `lines` line boxes |
+| `body_lacks` *(1.11)* | http, command, browser steps | the substring is **not** in the response body, stdout, or live page content |
+| `selector_absent` *(1.11)* | browser steps | the selector matches no element in the DOM |
 
 ### Geometric expectations *(since 1.9)*
 
@@ -477,6 +479,52 @@ records the page the expectations were measured against. On a
 photographed, the survey therefore describes the settled page rather
 than the image.
 
+### Asserting absence *(since 1.11)*
+
+Every other key asserts that something **is** so. `body_lacks` and
+`selector_absent` assert that something is not, which is the sharp half
+of a great many scenarios: a refusal that stored nothing, a revoked
+session that can no longer read the thing, a draft nobody but its author
+can see, an error page that leaks no stack trace. Before 1.11 an exposure
+reached for a count rendered as a machine surface instead — which works,
+and makes the engine's missing feature into a product change, with the
+gate depending on a particular number rather than on the absence it
+means.
+
+**They do not wait.** Nothing can be waited for to *not* happen without
+picking a duration, and whatever duration were picked would become the
+floor on every run that used one. A browser step's absence keys are
+evaluated last instead, after the keys that do wait have settled the
+page, and then checked once.
+
+**A browser step whose only claim is an absence is refused**, by name,
+rather than run. There is nothing in such a step to settle the page, so
+the absence would be asserted of a page that may not have rendered —
+which passes, and proves nothing. Pair it with an expectation that
+settles: a `selector_visible` on the container the thing is absent from,
+a `body_contains`, a `url_contains`, or any geometric key. Pick one that
+holds whether or not the absent thing is there — an empty `<ul>` has no
+height and is therefore *not visible*, so the container a row is absent
+from is the worst possible settler for that row's absence. On `http` and
+`command` steps the question does not arise, since a transcript is
+complete when it is read; `selector_absent` is refused there for the
+same reason geometry is, because a transcript has no selectors.
+
+`selector_absent` asks about the **DOM**, not about visibility. An
+element rendered and hidden is a different claim, and a gate that
+accepted it would pass on a row one CSS rule away from being on the
+page.
+
+An absent selector is still a surface the build must publish, and
+`darkroom audit` cross-checks it like any other, and reports an
+unsettled absence statically as `absence-without-settle`, before a run
+is spent learning it. That is what keeps the assertion from being
+vacuous: `[data-row][data-name="nobody"]` must be
+absent, which is only a claim at all if the build publishes `[data-row]`
+and `[data-name]` somewhere. A value narrowed to a state collapses onto
+its attribute (see `.surfaces`), so the match is against the same
+publication the positive form would use.
+
 ### Expectation witnesses *(since 1.4)*
 
 Every step carrying an `expect` table also records what it checked
@@ -489,7 +537,10 @@ and what it found, as a `log` item named `<step>.expect`:
 
 `status` and `exit_code` record the actual value; `title`, `url`, and
 `location` the actual string; `body_contains` and `selector_visible`
-a boolean; the geometric keys *(1.9, 1.10)* a table of what was measured
+a boolean; the absence keys *(1.11)* a table naming what was looked for
+and whether it was there (`{"needle": ..., "absent": true}`,
+`{"selector": ..., "matched": 0}`) — an absence whose record does not say
+what was searched for is an absence of evidence; the geometric keys *(1.9, 1.10)* a table of what was measured
 (the selector, how many elements it matched, the widths involved, the
 tightest pair, the highest line count) with its own `ok`. A browser step
 that is surveyed *(1.10)* also records a separate `<step>.geometry` log
@@ -543,7 +594,7 @@ browser step kinds and three browser expectation keys; `1.2` added
 the `record` flag; `1.3` added the `[browser]` session table
 (viewport, webauthn), literal-brace escapes, and bounded waiting
 (~5s) on all page-settling browser expectations (`title_contains`,
-`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — each additive, per the shared
+`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — `1.11` added the two absence expectations (`body_lacks`, `selector_absent`), which do not wait and are refused on a browser step that has nothing to settle the page; each additive, per the shared
 policy, so every earlier script remains valid. New step
 kinds, fields, or expectation keys arrive as minor bumps; consumers
 (engines) MUST refuse unknown step kinds loudly rather than skip
