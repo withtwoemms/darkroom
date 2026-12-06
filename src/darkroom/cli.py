@@ -222,7 +222,7 @@ def _cmd_preflight(args) -> int:
     adapter_path = _find_adapter_or_error(args.project)
     if adapter_path is None:
         return 2
-    result = preflight(adapter_path)
+    result = preflight(adapter_path, run_capture=not args.no_capture)
 
     if args.json:
         print(json.dumps({
@@ -1204,6 +1204,11 @@ def main(argv=None) -> int:
         help="directory to search for darkroom.toml (default: cwd, walking up)",
     )
     preflight_parser.add_argument("--json", action="store_true")
+    preflight_parser.add_argument(
+        "--no-capture", action="store_true",
+        help="skip running the capture hook (for a stack that is down); "
+             "every other check is static and still runs",
+    )
     preflight_parser.set_defaults(func=_cmd_preflight)
 
     run_parser = sub.add_parser(

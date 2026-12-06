@@ -11,10 +11,16 @@ declared contract load? The natural CI job *before* the run that
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from darkroom.adapter import ProjectAdapter, load_adapter
+from darkroom.adapter import (
+    CAPTURE_COMMAND,
+    LEGACY_CAPTURE_COMMAND,
+    ProjectAdapter,
+    load_adapter,
+)
 from darkroom.contract import load_contract
 from darkroom.verify import Finding
 
@@ -44,12 +50,126 @@ def _stem_key(path: Path) -> str:
 
 
 def _check_commands(adapter: ProjectAdapter, findings: list[Finding]) -> None:
-    if "test" not in adapter.commands:
+    if adapter.capture_key is None:
         findings.append(
             Finding(
                 severity="error",
                 code="missing-command",
-                message="no 'test' command declared; nothing can produce evidence",
+                message=(
+                    f"no '{CAPTURE_COMMAND}' command declared; nothing can "
+                    "produce evidence"
+                ),
+            )
+        )
+        return
+    # the legacy name is honored and said out loud. Silence here is what
+    # let a tenant wire its unit suite to the hook and spend a whole
+    # campaign scoring a run it never produced
+    if adapter.capture_key == LEGACY_CAPTURE_COMMAND:
+        findings.append(
+            Finding(
+                severity="warning",
+                code="legacy-capture-command",
+                message=(
+                    f"[commands] {LEGACY_CAPTURE_COMMAND} is now [commands] "
+                    f"{CAPTURE_COMMAND}. This hook produces the evidence a "
+                    "judge scores; it is not the project's unit suite"
+                ),
+            )
+        )
+    elif LEGACY_CAPTURE_COMMAND in adapter.commands:
+        # both declared: which one runs is not something a reader should
+        # have to infer, so say it rather than pick quietly
+        findings.append(
+            Finding(
+                severity="warning",
+                code="ambiguous-capture-command",
+                message=(
+                    f"[commands] {CAPTURE_COMMAND} and [commands] "
+                    f"{LEGACY_CAPTURE_COMMAND} are both declared; "
+                    f"'{CAPTURE_COMMAND}' is the capture hook and "
+                    f"'{LEGACY_CAPTURE_COMMAND}' is ignored"
+                ),
+            )
+        )
+
+
+def _check_capture_runs(
+    adapter: ProjectAdapter, findings: list[Finding]
+) -> None:
+    """Run the capture hook once and look for the run it should have made.
+
+    Everything else here answers "is this configuration well-formed". The
+    question an operator needs answered before spending on ``auto`` is
+    "does running this produce evidence", and those are different: a hook
+    pointed at a unit suite is perfectly well-formed and captures nothing.
+    It is also the single most expensive thing to get wrong -- one tenant
+    spent six iterations and three blockers on it -- and the cheapest to
+    check, because checking costs one execution.
+
+    This is the one execution in an otherwise static command, which is why
+    it is opt-in here and skippable at the CLI: an operator whose stack is
+    down should still be able to lint their wiring.
+    """
+    if adapter.capture_key is None:
+        return  # _check_commands already said so
+    scenario = ""
+    specs = adapter.spec_files()
+    if specs:
+        scenario = specs[0].name.split(".")[0]
+    try:
+        command = adapter.capture_command(scenario=scenario)
+    except ValueError as exc:
+        # a placeholder the hook needs and nothing can supply
+        findings.append(
+            Finding(
+                severity="error", code="capture-not-runnable", message=str(exc)
+            )
+        )
+        return
+
+    runs = adapter.resolve(adapter.evidence_dir) / "runs"
+    before = {p.name for p in runs.glob("*") if p.is_dir()}
+    completed = subprocess.run(
+        ["/bin/sh", "-c", command],
+        cwd=adapter.root,
+        capture_output=True,
+        text=True,
+    )
+    after = {p.name for p in runs.glob("*") if p.is_dir()}
+    fresh = sorted(after - before)
+    tail = (completed.stdout + completed.stderr).strip()[-600:]
+
+    if not fresh:
+        findings.append(
+            Finding(
+                severity="error",
+                code="capture-produced-no-run",
+                message=(
+                    f"[commands] {adapter.capture_key} ran (exit "
+                    f"{completed.returncode}) but produced no new run under "
+                    f"{runs}. A judge would score whatever is newest on disk"
+                    + (f". Output: {tail}" if tail else "")
+                ),
+            )
+        )
+        return
+
+    # a run appeared; say whether the scenario asked for is in it, since a
+    # hook that ignores its {scenario} placeholder captures the whole suite
+    # and looks fine here
+    if scenario and not any(
+        (runs / name / scenario).exists() for name in fresh
+    ):
+        findings.append(
+            Finding(
+                severity="warning",
+                code="capture-missing-scenario",
+                message=(
+                    f"[commands] {adapter.capture_key} produced "
+                    f"{', '.join(fresh)} but none of it holds '{scenario}'; "
+                    "check the command honors its {scenario} placeholder"
+                ),
             )
         )
 
@@ -185,8 +305,16 @@ def _check_container_runtime(adapter: ProjectAdapter, findings: list[Finding]) -
         )
 
 
-def preflight(adapter_path: Path) -> PreflightResult:
-    """Validate a project's darkroom wiring from its adapter file."""
+def preflight(
+    adapter_path: Path, *, run_capture: bool = False
+) -> PreflightResult:
+    """Validate a project's darkroom wiring from its adapter file.
+
+    ``run_capture`` executes the capture hook once to prove it produces a
+    run. Off by default so that importing and calling this stays free of
+    side effects; the CLI turns it on, since the operator running
+    ``darkroom preflight`` is asking exactly that question.
+    """
     adapter_path = Path(adapter_path)
     findings: list[Finding] = []
     try:
@@ -202,6 +330,8 @@ def preflight(adapter_path: Path) -> PreflightResult:
         return PreflightResult(adapter_path=adapter_path, findings=findings)
 
     _check_commands(adapter, findings)
+    if run_capture:
+        _check_capture_runs(adapter, findings)
     _check_scenarios(adapter, findings)
     _check_contract(adapter, findings)
     _check_layout(adapter, findings)

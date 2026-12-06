@@ -60,11 +60,17 @@ name = "quicknotes"
 
 [commands]
 serve = "python3 app.py {port}"
-test = "darkroom expose --drives proofs"
+capture = "darkroom expose --drives proofs"
 
 [evidence]
 dir = "evidence"
 ```
+
+`capture` runs the exam, not the project's unit suite: it is the hook
+that produces the evidence a judge scores. Point it at a unit suite and
+the suite will pass, write nothing, and leave the judge re-scoring an
+older run. The key was called `test` before 0.26 and still works, with a
+preflight warning.
 
 `proofs/note_saved/exposure.toml` — an exposure: the exam as data.
 darkroom boots your app fresh, runs the steps against it as a black
@@ -244,7 +250,7 @@ darkroom home init          # ~/.darkroom/projects/<name>/ — operator space, m
    (A home still on the pre-0.20 pair — drive scripts and sealed
    rubrics — is refused by every command but `darkroom migrate`, which
    writes one folder per pair, nothing retyped.) Then drop `--drives proofs` from the `test` command in
-   `darkroom.toml` (`test = "darkroom expose"`) and commit. The
+   `darkroom.toml` (`capture = "darkroom expose"`) and commit. The
    contract keeps deriving from the proofs at run time, and the gates
    ratchet in the home's `state/`; nothing exam-shaped is committed.
 3. **Seal and audit**: `darkroom vault seal` validates every proof

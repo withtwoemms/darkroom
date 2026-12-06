@@ -5,7 +5,7 @@ name = "relay-service"
 
 [commands]
 serve = "python3 app.py {port}"
-test = "darkroom expose --drives proofs"
+capture = "darkroom expose --drives proofs"
 
 # An exam-only bridge, at its production value unless an exposure is
 # about it: the engine sets the served process's environment from

@@ -109,7 +109,7 @@ def _make_quicknotes(root: Path) -> None:
         serve = "{sys.executable} app.py {{port}}"
         # the guide says `darkroom expose` — the module form is the same
         # entry point without needing the console script on PATH
-        test = "{sys.executable} -m darkroom.cli expose --drives proofs"
+        capture = "{sys.executable} -m darkroom.cli expose --drives proofs"
 
         [evidence]
         dir = "evidence"
