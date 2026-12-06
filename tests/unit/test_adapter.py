@@ -223,6 +223,52 @@ class TestPreflight:
         assert "'capture' is the capture hook" in finding.message
         assert "'test' is ignored" in finding.message
 
+    def test_a_hook_that_captures_nothing_is_an_error(self, tmp_path):
+        # well-formed configuration and a hook that produces no evidence
+        # are different things, and only the second costs a campaign
+        adapter = _project(
+            tmp_path,
+            adapter_text=FULL_ADAPTER.replace(
+                'capture = "EVIDENCE_MODE=1 pytest -k {scenario}"',
+                'capture = "true"',
+            ),
+            specs=["a.feature"],
+            proofs=["a"],
+        )
+        assert preflight(adapter).ok  # static checks are happy
+        result = preflight(adapter, run_capture=True)
+        assert not result.ok
+        assert [f.code for f in result.errors] == ["capture-produced-no-run"]
+
+    def test_a_hook_that_captures_is_accepted(self, tmp_path):
+        adapter = _project(
+            tmp_path,
+            adapter_text=FULL_ADAPTER.replace(
+                'capture = "EVIDENCE_MODE=1 pytest -k {scenario}"',
+                'capture = "mkdir -p proof/runs/r1/a"',
+            ),
+            specs=["a.feature"],
+            proofs=["a"],
+        )
+        result = preflight(adapter, run_capture=True)
+        assert result.ok, [f.message for f in result.errors]
+        assert not result.warnings
+
+    def test_a_hook_that_ignores_its_scenario_is_warned_about(self, tmp_path):
+        # a hook capturing the whole suite looks fine by run count alone
+        adapter = _project(
+            tmp_path,
+            adapter_text=FULL_ADAPTER.replace(
+                'capture = "EVIDENCE_MODE=1 pytest -k {scenario}"',
+                'capture = "mkdir -p proof/runs/r1/something_else"',
+            ),
+            specs=["a.feature"],
+            proofs=["a"],
+        )
+        result = preflight(adapter, run_capture=True)
+        assert result.ok  # a run exists, so this is not fatal
+        assert [f.code for f in result.warnings] == ["capture-missing-scenario"]
+
     def test_no_specs_is_error(self, tmp_path):
         adapter = _project(tmp_path, specs=[])
         result = preflight(adapter)
@@ -276,16 +322,38 @@ class TestPreflight:
 
 class TestPreflightAndRunCLI:
     def test_preflight_cli(self, tmp_path, capsys, monkeypatch):
+        # --no-capture is the static path: this tenant's hook is a pytest
+        # invocation that would produce nothing here
         _project(tmp_path, specs=["a.feature"], proofs=["a"])
         monkeypatch.chdir(tmp_path)
         from darkroom.cli import main
 
-        assert main(["preflight"]) == 0
+        assert main(["preflight", "--no-capture"]) == 0
         assert "ok:" in capsys.readouterr().out
-        assert main(["preflight", "--json"]) == 0
+        assert main(["preflight", "--json", "--no-capture"]) == 0
         import json as json_module
 
         assert json_module.loads(capsys.readouterr().out)["ok"] is True
+
+    def test_preflight_cli_runs_the_capture_hook_by_default(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # the operator running `darkroom preflight` is asking exactly
+        # whether the hook captures, so it runs unless told not to
+        _project(
+            tmp_path,
+            adapter_text=FULL_ADAPTER.replace(
+                'capture = "EVIDENCE_MODE=1 pytest -k {scenario}"',
+                'capture = "true"',
+            ),
+            specs=["a.feature"],
+            proofs=["a"],
+        )
+        monkeypatch.chdir(tmp_path)
+        from darkroom.cli import main
+
+        assert main(["preflight"]) == 1
+        assert "produced no new run" in capsys.readouterr().out
 
     def test_run_executes_command(self, tmp_path, monkeypatch):
         (tmp_path / "darkroom.toml").write_text(

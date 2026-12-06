@@ -151,22 +151,30 @@ class TestDriveCLI:
 class TestAssessorScoping:
     def test_scenario_scoped_assess_verifies_ok(self, tmp_path):
         root = tmp_path / "tenant"
-        run = root / "evidence" / "runs" / "r1" / "flow"
-        run.mkdir(parents=True)
-        (run / "01-x.json").write_text("{}")
-        (root / "evidence" / "runs" / "r1" / "manifest.json").write_text(
+        root.mkdir(parents=True, exist_ok=True)
+        manifest = (
             '{"schema_version": "2.0", "run_id": "r1", "project": "",'
             ' "timestamp": "", "scenarios": [{"scenario": "flow", "items": ['
             '{"kind": "log", "mime": "application/json", "path": "flow/01-x.json",'
             ' "scenario": "flow", "step": "x", "captured_at": "2026-01-01T00:00:00",'
             ' "metadata": {}}]}]}'
         )
+        (root / "manifest-template.json").write_text(manifest)
+        (root / "item-template.json").write_text("{}")
         (root / "evidence-contract.toml").write_text(
             '[[scenario]]\nname = "flow"\n[[scenario.requires]]\nkind = "log"\n'
             '[[scenario]]\nname = "other"\n[[scenario.requires]]\nkind = "log"\n'
         )
+        # the hook produces the run it is then assessed on: pairing a
+        # pre-written run with a `true` hook is the stale-evidence defect
+        # the assessor now refuses, not a fixture
+        capture = (
+            "mkdir -p evidence/runs/r1/flow"
+            " && cp item-template.json evidence/runs/r1/flow/01-x.json"
+            " && cp manifest-template.json evidence/runs/r1/manifest.json"
+        )
         adapter = loads_adapter(
-            '[project]\nname = "p"\n[commands]\ntest = "true"\n'
+            '[project]\nname = "p"\n[commands]\ncapture = "' + capture + '"\n'
             '[evidence]\ncontract = "evidence-contract.toml"',
             root=root,
         )
@@ -196,5 +204,5 @@ class TestAssessorDiagnostics:
         )
         assessment = AdapterAssessor().assess(LoopContext(adapter=adapter))
         assert not assessment.tests_passed
-        assert "test output:" in assessment.notes
+        assert "capture output:" in assessment.notes
         assert "bbboom" in assessment.notes
