@@ -80,7 +80,7 @@ class TestCli:
         root = tmp_path / "tenant"
         (root / "scenarios").mkdir(parents=True)
         (root / "darkroom.toml").write_text(
-            '[project]\nname = "press"\n[scenarios]\nspec_glob = "scenarios/*.feature"\n'
+            '[project]\nname = "press"\n[scenarios]\nspecs = "scenarios/*.feature"\n'
         )
         (root / "scenarios" / "notes_page.feature").write_text("Feature: n\n  Scenario: p\n    Given x\n")
         (root / "scenarios" / "other.feature").write_text("Feature: o\n  Scenario: q\n    Given y\n")

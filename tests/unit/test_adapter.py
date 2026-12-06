@@ -7,8 +7,11 @@ import pytest
 from darkroom.adapter import (
     CAPTURE_COMMAND,
     LEGACY_CAPTURE_COMMAND,
+    LEGACY_SPECS_KEY,
+    SPECS_KEY,
     find_adapter,
     loads_adapter,
+    scenario_key,
 )
 from darkroom.preflight import preflight
 
@@ -28,7 +31,7 @@ contract = "evidence-contract.toml"
 gates = "gates.json"
 
 [scenarios]
-spec_glob = "scenarios/*.feature"
+specs = "scenarios/*.feature"
 
 [defaults]
 trials = 3
@@ -48,7 +51,7 @@ class TestAdapterModel:
         adapter = loads_adapter('[project]\nname = "p"', root=tmp_path)
         assert adapter.evidence_dir == Path("evidence")
         assert adapter.contract_path is None
-        assert adapter.spec_glob == ""
+        assert adapter.specs == ""
 
     def test_missing_name_rejected(self, tmp_path):
         with pytest.raises(ValueError, match="missing"):
@@ -113,6 +116,115 @@ def _project(tmp_path, adapter_text=FULL_ADAPTER, specs=(), proofs=(), contract=
             '[[scenario]]\nname = "s"\n[[scenario.requires]]\nkind = "log"'
         )
     return tmp_path / "darkroom.toml"
+
+
+def _write_gate(adapter_path, *scenarios):
+    """Record a peak per scenario in the home's gate file."""
+    import json
+
+    from darkroom.adapter import load_adapter
+    from darkroom.homedir import gates_file
+
+    path = gates_file(load_adapter(adapter_path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "project": "bookbinder",
+                "peaks": [
+                    {
+                        "scenario": name,
+                        "score": 100.0,
+                        "run_id": "r1",
+                        "recorded_at": "2026-01-01T00:00:00",
+                        "rubric_version": "1",
+                    }
+                    for name in scenarios
+                ],
+            }
+        )
+    )
+
+
+class TestWhichSpecsAreInPlay:
+    """The key that says which specs a project is authoring against.
+
+    It was ``spec_glob``, which named its mechanism in shell jargon and
+    read like a declaration of scope. It is not scope: the proofs in the
+    operator home are the suite. This key reports which specs have no
+    proof yet, so it may widen the work it names and can never narrow
+    what is examined.
+    """
+
+    def test_the_declared_pattern_is_read(self, tmp_path):
+        adapter = loads_adapter(FULL_ADAPTER, root=tmp_path)
+        assert adapter.specs == "scenarios/*.feature"
+        assert adapter.specs_key == SPECS_KEY
+
+    def test_the_legacy_name_still_resolves(self, tmp_path):
+        text = FULL_ADAPTER.replace(f"{SPECS_KEY} =", f"{LEGACY_SPECS_KEY} =")
+        adapter = loads_adapter(text, root=tmp_path)
+        assert adapter.specs == "scenarios/*.feature"
+        assert adapter.specs_key == LEGACY_SPECS_KEY
+
+    def test_the_current_name_wins_when_both_are_declared(self, tmp_path):
+        text = FULL_ADAPTER.replace(
+            f'{SPECS_KEY} = "scenarios/*.feature"',
+            f'{SPECS_KEY} = "current/*.feature"\n'
+            f'{LEGACY_SPECS_KEY} = "legacy/*.feature"',
+        )
+        adapter = loads_adapter(text, root=tmp_path)
+        assert adapter.specs == "current/*.feature"
+
+    def test_neither_declared_is_no_pattern(self, tmp_path):
+        adapter = loads_adapter('[project]\nname = "p"', root=tmp_path)
+        assert adapter.specs == "" and adapter.specs_key is None
+        assert adapter.spec_files() == []
+
+
+class TestFindingTheSpecThatNamesAScenario:
+    """A proof is judged against the spec carrying its name, wherever that
+    spec sits. Walking the declared pattern instead let a line in the
+    tenant's own config decide how much of the published surface its own
+    judging was shown."""
+
+    def _tenant(self, tmp_path, *relative):
+        (tmp_path / "darkroom.toml").write_text(FULL_ADAPTER)
+        for rel in relative:
+            path = tmp_path / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("Feature: x\n")
+        return loads_adapter(FULL_ADAPTER, root=tmp_path)
+
+    def test_a_spec_outside_the_declared_pattern_is_still_found(self, tmp_path):
+        adapter = self._tenant(tmp_path, "scenarios/018-later/arrives.feature")
+        assert adapter.spec_files() == []  # the pattern does not reach it
+        found = adapter.spec_for("arrives")
+        assert found is not None and found.name == "arrives.feature"
+
+    def test_hyphens_and_underscores_pair(self, tmp_path):
+        adapter = self._tenant(tmp_path, "scenarios/a-note-is-filed.feature")
+        assert adapter.spec_for("a_note_is_filed") is not None
+
+    def test_a_scenario_with_no_spec_is_none(self, tmp_path):
+        adapter = self._tenant(tmp_path, "scenarios/one.feature")
+        assert adapter.spec_for("another") is None
+        assert adapter.spec_for("") is None
+
+    def test_the_pattern_still_decides_what_spec_files_reports(self, tmp_path):
+        adapter = self._tenant(
+            tmp_path, "scenarios/inside.feature", "elsewhere/outside.feature"
+        )
+        assert [p.name for p in adapter.spec_files()] == ["inside.feature"]
+
+
+class TestThePairingKey:
+    def test_separators_and_case_do_not_matter(self):
+        assert scenario_key("a-note_is.feature") == scenario_key("A_Note-Is")
+
+    def test_only_the_stem_counts(self):
+        assert scenario_key("filed.feature") == scenario_key("filed.surfaces")
 
 
 class TestTheCaptureHook:
@@ -268,6 +380,64 @@ class TestPreflight:
         result = preflight(adapter, run_capture=True)
         assert result.ok  # a run exists, so this is not fatal
         assert [f.code for f in result.warnings] == ["capture-missing-scenario"]
+
+    def test_the_legacy_specs_key_is_honored_and_said_out_loud(self, tmp_path):
+        adapter = _project(
+            tmp_path,
+            adapter_text=FULL_ADAPTER.replace(
+                f"{SPECS_KEY} =", f"{LEGACY_SPECS_KEY} ="
+            ),
+            specs=["a.feature"],
+            proofs=["a"],
+        )
+        result = preflight(adapter)
+        assert result.ok  # honored, so nothing is fatal
+        assert "legacy-specs-key" in {f.code for f in result.warnings}
+
+    def test_both_specs_keys_declared_says_which_is_read(self, tmp_path):
+        adapter = _project(
+            tmp_path,
+            adapter_text=FULL_ADAPTER.replace(
+                f'{SPECS_KEY} = "scenarios/*.feature"',
+                f'{SPECS_KEY} = "scenarios/*.feature"\n'
+                f'{LEGACY_SPECS_KEY} = "elsewhere/*.feature"',
+            ),
+            specs=["a.feature"],
+            proofs=["a"],
+        )
+        result = preflight(adapter)
+        assert result.ok
+        finding = next(
+            f for f in result.warnings if f.code == "ambiguous-specs-key"
+        )
+        assert SPECS_KEY in finding.message and "ignored" in finding.message
+
+    def test_a_gate_with_no_proof_is_an_error(self, tmp_path, monkeypatch):
+        # the ratchet holds a peak nothing will measure again, so nothing
+        # can defend it -- the one side of the three that is never progress
+        adapter = _project(tmp_path, specs=["a.feature"], proofs=["a"])
+        _write_gate(adapter, "a")
+        assert preflight(adapter).ok
+        _write_gate(adapter, "departed")
+        finding = next(
+            f for f in preflight(adapter).errors if f.code == "gate-without-proof"
+        )
+        assert "departed" in finding.message
+
+    def test_gates_with_no_proofs_at_all_still_error(self, tmp_path):
+        # the worst form of it, not an exempt one
+        adapter = _project(tmp_path, specs=["a.feature"], proofs=[])
+        _write_gate(adapter, "a")
+        assert any(
+            f.code == "gate-without-proof" for f in preflight(adapter).errors
+        )
+
+    def test_a_proof_with_no_gate_is_silent(self, tmp_path):
+        # an unconverged scenario is ordinary unfinished work
+        adapter = _project(tmp_path, specs=["a.feature"], proofs=["a"])
+        result = preflight(adapter)
+        assert result.ok
+        assert not [f for f in result.findings if "gate" in f.code]
 
     def test_no_specs_is_error(self, tmp_path):
         adapter = _project(tmp_path, specs=[])

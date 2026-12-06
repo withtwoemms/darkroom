@@ -20,4 +20,4 @@ RELAY_OPEN_DELETE = "{open_delete}"
 dir = "evidence"
 
 [scenarios]
-spec_glob = "scenarios/*.feature"
+specs = "scenarios/*.feature"

@@ -124,7 +124,7 @@ Lay down, creating directories as needed:
   scenario, product's file; the converge skill writes
   `exposure.toml` beside it; never inside the tenant
 - `darkroom.toml` — if absent: `[project]` name, a `[commands] test`
-  stub for their test runner, `[scenarios] spec_glob =
+  stub for their test runner, `[scenarios] specs =
   "scenarios/*.feature"`, and `[serve.defaults]` for whatever every
   scenario's serve would otherwise repeat. No contract or gates path:
   both derive from the proofs

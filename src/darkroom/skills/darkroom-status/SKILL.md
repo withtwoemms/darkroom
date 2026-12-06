@@ -33,6 +33,13 @@ never fill the gap with something plausible.
    never predict where it will land. A `stopped` campaign is one with
    no recent activity and no convergence — say so and say how long
    ago it last moved; do not call it exhausted unless the engine did.
+   The section also carries the suite's own three sides — specs,
+   proofs, gates — with what each lacks. Specs ahead of proofs and
+   proofs ahead of gates is ordinary unfinished work and reported as
+   such; a *gate with no proof* is the one that is never progress, so
+   name it as needing attention rather than listing it alongside the
+   other two.
+
    When a `HARNESS-BLOCKER.md` is present, quote its brief verbatim
    and give the one judgment this section needs: is the builder right
    that the defect is operator-side (an exposure step, a criterion, a witness) or is the

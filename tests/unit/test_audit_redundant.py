@@ -114,7 +114,7 @@ class TestRedundancy:
         root = tmp_path / "tenant"
         (root / "darkroom.toml").write_text(
             'schema_version = "1.0"\n[project]\nname = "relay"\n[commands]\nserve = "x"\ntest = "x"\n'
-            '[scenarios]\nspec_glob = "scenarios/*.feature"\n'
+            '[scenarios]\nspecs = "scenarios/*.feature"\n'
         )
         operator = home / "operator.toml"
         operator.write_text('[vault]\nbackend = "filesystem"\n')

@@ -73,6 +73,63 @@ and the dossier greps for it. The body says *which* score it is, next
 to the action the loop already computed (`built`,
 `reprinted-from-best`, `builder timed out`).
 
+**What a project's suite is has one answer, and the tenant's own file
+cannot narrow it.** `audit` honored `[scenarios] spec_glob` and `drive`
+never read it, so the two commands answered different questions about
+which scenarios a project has and neither said so. The proofs are the
+answer, and were already: a proof folder in the operator home is what
+`drive` runs and what the judge scores. The declared pattern reports
+which specs have no proof yet — an authoring question, which may widen
+the work it names and can never withhold any.
+
+That matters because `darkroom.toml` is builder-writable by the trust
+rule. A key deciding the extent of the exam is a key letting the
+examined party shrink its own exam, and no check could catch it: an
+operator narrowing a pattern and a builder narrowing it produce
+identical diffs, so unlike a mis-wired capture hook there is no
+intent-free question to ask.
+
+The one place the pattern reached into a run is fixed. The judge's
+inventory of published surfaces walked `spec_files()`, so a proof whose
+spec sat outside the pattern was judged without the `.surfaces` its
+builder had published for it — the proof still ran, still scored and
+still wrote a gate, but its judging was quietly less informed, decided
+by a line in the repo being judged. The scenarios now come from the
+sealed rubrics, which are the proofs, and each one's spec is found by
+name through `ProjectAdapter.spec_for`. `behavior_of` — the sentence a
+checkpoint subject and a closing commit print — resolves the same way,
+so a scenario outside the pattern no longer falls back to printing its
+own identifier.
+
+**`[scenarios] spec_glob` is now `[scenarios] specs`.** The old name
+stated its mechanism rather than its role, and stated it in shell
+jargon: a reader asking what a glob is has been told nothing about what
+the key decides, and what it appeared to decide was scope. `spec_glob`
+still resolves — a key that silently stopped being read would narrow a
+project's spec checks to nothing without saying so, which is the shape
+of the defect the rename exists to prevent — and `darkroom preflight`
+names which spelling is in use, or which one is ignored when both are
+declared. One property resolves it, `ProjectAdapter.specs`, over
+`specs_key` for the name actually found.
+
+**`preflight` reconciles specs against proofs against gates, and
+`status` carries the standing number.** The three are not peers and the
+severities say so: a proof with no gate is silent, because a scenario
+that has not converged yet is ordinary unfinished work; a spec with no
+proof is a note, because a project can carry hundreds of specs ahead of
+its proofs and an error there would bury every real finding under the
+authoring frontier; a gate with no proof is an error, because the
+ratchet is holding a peak nothing will measure again, so nothing can
+defend it. `status` reports the three counts and names what each side
+lacks, so a report can say where a project stands without anyone
+running a check — the reconciliation a local viewer of these resources
+would open on.
+
+One normalization pairs the three, `adapter.scenario_key`, so a
+`a-note-is-filed.feature` spec, an `a_note_is_filed` proof and a gate
+recording either are one scenario everywhere. Spelled separately per
+module, three things pair three ways.
+
 ### Added
 
 **Absence can be asserted.** Every expectation in the engine said that

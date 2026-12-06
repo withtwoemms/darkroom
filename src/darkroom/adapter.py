@@ -1,9 +1,11 @@
 """The project adapter: ``darkroom.toml`` at a tenant project's root.
 
 The adapter holds a project's *run-me facts* — commands, evidence paths,
-spec/rubric globs — so the machinery asks the project where things live
-instead of reaching in by convention (the source framework's
-symlinks-as-API, retired).
+which specs it is authoring against — so the machinery asks the project
+where things live instead of reaching in by convention (the source
+framework's symlinks-as-API, retired). What it never holds is what the
+suite consists of: the proofs in the operator home are that, because a
+file in the repo being examined must not be able to narrow its own exam.
 
 **Trust rule** (load-bearing; do not relax): the tenant file lives in
 the repo a builder agent edits, so everything in it is builder-writable.
@@ -19,6 +21,7 @@ is overridden by operator config once an orchestrator exists.
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +42,31 @@ LEGACY_CAPTURE_COMMAND = "test"
 project whose hook silently stopped being read would hit the very defect
 the rename prevents -- a passing suite, no evidence, and a judge scoring
 whatever run was already on disk."""
+
+SPECS_KEY = "specs"
+"""Which specs are in play for authoring, as a path pattern."""
+
+LEGACY_SPECS_KEY = "spec_glob"
+"""What that key used to be called. The name said its mechanism rather
+than its role, and said it in shell jargon: a reader asking what a glob
+is has been told nothing about what the key decides. Still honored, on
+the same reasoning as the capture hook -- a key that silently stopped
+being read would narrow a project's spec checks to nothing without
+saying so -- and preflight says which name is in use."""
+
+_UNSEARCHED = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
+"""Directories a spec is never looked for in."""
+
+
+def scenario_key(name: str) -> str:
+    """The pairing key between a spec file, a proof folder and a gate.
+
+    ``staff-login.feature``, the ``staff_login`` proof and a gate
+    recording ``staff_login`` are one scenario. One normalization in one
+    place: spelled separately in each module, three things pair three
+    ways.
+    """
+    return re.sub(r"[-_]", "", str(name).split(".", 1)[0]).lower()
 
 
 @dataclass(frozen=True)
@@ -70,7 +98,9 @@ class ProjectAdapter:
     evidence_dir: Path = Path("evidence")
     contract_path: Path | None = None
     gates_path: Path = Path("evidence-gates.json")
-    spec_glob: str = ""
+    # the [scenarios] table as declared, read through the properties
+    # below so one place resolves which key names the spec pattern
+    scenario_options: dict = field(default_factory=dict)
     defaults: dict = field(default_factory=dict)
     app_image: str = ""
     app_port: int = 8000
@@ -156,8 +186,51 @@ class ProjectAdapter:
             )
         return self.command(key, **substitutions)
 
+    @property
+    def specs_key(self) -> str | None:
+        """Which declared key names the spec pattern, or None."""
+        for key in (SPECS_KEY, LEGACY_SPECS_KEY):
+            if self.scenario_options.get(key):
+                return key
+        return None
+
+    @property
+    def specs(self) -> str:
+        """The spec pattern, empty if none is declared."""
+        key = self.specs_key
+        return str(self.scenario_options[key]) if key else ""
+
     def spec_files(self) -> list[Path]:
-        return sorted(self.root.glob(self.spec_glob)) if self.spec_glob else []
+        """Every spec the declared pattern matches.
+
+        What this answers is *which specs are in play* -- an authoring
+        question, whose honest use is finding specs that have no proof
+        yet. It is not the suite: what runs is the set of proof folders
+        in the operator home, and what a proof is judged against is
+        found by name. A pattern in the tenant's own file may widen the
+        work it reports; it may never narrow what is examined.
+        """
+        return sorted(self.root.glob(self.specs)) if self.specs else []
+
+    def spec_for(self, scenario: str) -> Path | None:
+        """The spec stating what ``scenario`` must do, found by name.
+
+        Deliberately independent of the declared pattern. A proof is
+        judged against the spec that carries its name wherever that spec
+        sits, because the alternative lets a line in the tenant's own
+        config decide how much of the published surface a judge is shown
+        -- which is a narrowing of the exam, written from inside the
+        thing being examined. Returns None when no spec carries the name.
+        """
+        if not scenario:
+            return None
+        want = scenario_key(scenario)
+        for path in sorted(self.root.rglob("*.feature")):
+            if _UNSEARCHED.intersection(path.parts):
+                continue
+            if scenario_key(path.name) == want:
+                return path
+        return None
 
     def behavior_of(self, scenario: str) -> str:
         """The scenario's ``Feature:`` line — product's own sentence for
@@ -169,27 +242,24 @@ class ProjectAdapter:
         here rewrites it, because de-snake-casing and re-voicing arbitrary
         English with string rules goes wrong on the fourth scenario.
 
-        Falls back to the scenario name itself when there is no spec glob,
-        no spec whose stem matches, or no ``Feature:`` line in it — so a
-        project with no specs still gets a usable label rather than an
-        error.
+        Falls back to the scenario name itself when no spec carries the
+        name or it has no ``Feature:`` line — so a project with no specs
+        still gets a usable label rather than an error.
         """
         if not scenario:
             return ""
-        for spec in self.spec_files():
-            if spec.stem != scenario:
-                continue
+        spec = self.spec_for(scenario)
+        if spec is not None:
             try:
                 text = spec.read_text()
             except OSError:
-                break
+                return scenario
             for line in text.splitlines():
                 stripped = line.strip()
                 if stripped.startswith("Feature:"):
                     title = stripped[len("Feature:"):].strip()
                     if title:
                         return title
-            break
         return scenario
 
 
@@ -287,7 +357,7 @@ def loads_adapter(text: str, root: Path) -> ProjectAdapter:
         gates_declared="gates" in evidence,
         keep_runs=_keep_runs(evidence.get("keep_runs")),
         workers=_workers(evidence.get("workers")),
-        spec_glob=scenarios.get("spec_glob", ""),
+        scenario_options=dict(scenarios),
         defaults=dict(data.get("defaults", {})),
     )
 

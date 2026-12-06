@@ -232,7 +232,7 @@ class TestCli:
 
     def test_build_notes_become_draft_surfaces_beside_the_spec(self, tmp_path, monkeypatch, capsys):
         root = self._tenant(
-            tmp_path, monkeypatch, '[scenarios]\nspec_glob = "scenarios/*.feature"'
+            tmp_path, monkeypatch, '[scenarios]\nspecs = "scenarios/*.feature"'
         )
         specs = root / "scenarios"
         specs.mkdir()
