@@ -78,6 +78,65 @@ a subject. `docs/rolls.md` writes down what a converged branch holds and
 what squashing it costs, which was the one hand-off in a roll that had
 no written answer.
 
+## [Unreleased]
+
+### Changed
+
+**A campaign can no longer spend its whole budget scoring nothing while
+reporting a flat zero.** Three defects, one shape: the hook that produces
+the evidence a judge scores was named for something else, nothing proved
+it produced anything, and nothing noticed when it did not.
+
+`[commands] test` is now **`[commands] capture`**. The old name said the
+opposite of what the key does to every reader: every project already has
+a thing called test and it is the unit suite, so the natural mapping when
+bootstrapping a tenant is `test = "make test"` — which looks obviously
+right and is wrong in the one way that costs a whole campaign. The suite
+passes every iteration, writes no evidence, and the judge re-scores
+whatever run was already on disk. One tenant, one wrong mapping: six
+iterations, three harness blockers, $6.79, and a builder writing an
+accurate diagnosis of something it had no power to fix, because darkroom
+is deliberately unreachable from inside the tenant.
+
+`test` still resolves, because a hook that silently stopped being read
+would reproduce the exact defect the rename prevents. `darkroom preflight`
+says so instead of staying quiet: the legacy name draws a warning stating
+what the hook is for, and declaring both draws one naming which runs and
+which is ignored. Silence is what let a tenant point this at its unit
+suite in the first place. One place resolves the key —
+`ProjectAdapter.capture_key`, with `capture_template` and
+`capture_command()` over it — so the assessor, the loop's drives lookup
+and preflight no longer each spell a literal.
+
+The README and the quickstart gained the sentence neither had: that this
+hook runs the exam and not the unit suite, and what going wrong looks
+like. A rename alone would have left the trap intact for anyone who reads
+a key name and infers its job, which is how it was set in the first place.
+
+### Added
+
+**The assessor refuses to score evidence the capture hook did not
+produce.** It notes what was newest before the hook runs and will not
+hand over the same run afterwards, saying so in the notes the builder and
+the judge both read — and naming the command to go and look at, since the
+cause is nearly always that key pointing at the wrong thing. A run that
+exists but holds no bundle for the selected scenario is refused the same
+way: that is somebody else's evidence wearing a hat. Identity is path
+plus mtime compared before against after, rather than a clock reading
+taken around the hook, because comparing against a timestamp needs a
+tolerance and a run written inside the same filesystem tick would be
+called stale.
+
+**`darkroom preflight` proves the hook captures.** It runs the capture
+hook once and looks for the run it should have made. No new run is an
+error that names the key and quotes what the command said; a run that
+appears but holds nothing for the scenario asked for is a warning, since
+the hook captured something but is ignoring its `{scenario}` placeholder
+and capturing the whole suite — which looks fine by run count alone.
+This is the one execution in an otherwise static command, so it is
+opt-in in the library and on by default at the CLI, with `--no-capture`
+for an operator whose stack is down.
+
 ## [0.25.0] - 2026-11-30
 
 ### Added
