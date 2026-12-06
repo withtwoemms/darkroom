@@ -34,7 +34,7 @@ Top level:
 | `scenario` | string or null | the scenario filter, or null for the whole project |
 | `iterations` | array | loop iteration entries, oldest first |
 | `evaluations` | array | evaluation summaries, ordered by `evaluated_at` |
-| `checkpoints` | array | `auto:` checkpoint commits from tenant history, oldest first |
+| `checkpoints` | array | `auto:`-marked checkpoint commits from tenant history, oldest first; a converged run's closing commit is deliberately unmarked and absent |
 | `gates` | array or null | current peak records, or null when no gates file exists |
 | `usage` | object | the usage ledger and its totals |
 
@@ -64,6 +64,22 @@ Evaluation summary:
 
 Checkpoint: `{commit, subject}`. Gate entries mirror
 [gates.md](gates.md) peak records with `recorded_at` serialized.
+
+A checkpoint is selected by the `auto: ` marker its subject begins with,
+and nothing else distinguishes one in tenant history. Two consequences a
+producer MUST respect. A commit a loop makes per iteration carries the
+marker, so it is collected. The commit a converged campaign *closes*
+with does not carry it and MUST NOT be collected: that commit is the
+operator's to turn into a pull request, and it is written in the
+project's own commit style precisely so a reviewer reads it as tenant
+work rather than as loop exhaust.
+
+What a marked subject says beyond the marker is the producer's to
+choose and a consumer MUST NOT parse. In particular a score appearing
+in a checkpoint subject is the score the iteration's build was
+*answering*, never a score that build achieved — the work a checkpoint
+contains is judged in the next iteration — so a consumer reads scores
+from `iterations[]`, where they are typed and unambiguous.
 
 Usage:
 

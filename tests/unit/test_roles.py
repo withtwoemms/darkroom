@@ -103,7 +103,7 @@ class TestGitCheckpointer:
         ctx = self._repo(tmp_path)
         checkpointer = GitCheckpointer()
         (tmp_path / "app.py").write_text("v2\n")
-        ref = checkpointer.checkpoint(ctx, "auto: iteration 1 (50.0%)")
+        ref = checkpointer.checkpoint(ctx, "auto: notes_page, iteration 1")
         assert checkpointer.is_clean(ctx)
         assert checkpointer.changed_files(ctx, ref) == ["app.py"]
         assert ref == checkpointer.current(ctx)
@@ -113,7 +113,7 @@ class TestGitCheckpointer:
         checkpointer = GitCheckpointer()
         best = checkpointer.current(ctx)
         (tmp_path / "app.py").write_text("regressed\n")
-        checkpointer.checkpoint(ctx, "auto: iteration 1 (40.0%)")
+        checkpointer.checkpoint(ctx, "auto: notes_page, iteration 2")
         checkpointer.reprint(ctx, best)
         assert (tmp_path / "app.py").read_text() == "v1\n"
 
@@ -121,5 +121,5 @@ class TestGitCheckpointer:
         ctx = self._repo(tmp_path)
         checkpointer = GitCheckpointer()
         before = checkpointer.current(ctx)
-        after = checkpointer.checkpoint(ctx, "auto: iteration 1 (50.0%)")
+        after = checkpointer.checkpoint(ctx, "auto: notes_page, iteration 1")
         assert before != after  # --allow-empty keeps the iteration trail

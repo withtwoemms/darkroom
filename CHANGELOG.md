@@ -6,6 +6,78 @@ project follows [semantic versioning](https://semver.org/) (pre-1.0: minor
 releases may break API, patch releases never do). The manifest schema is
 versioned independently of the package — see `ROADMAP.md`.
 
+## [Unreleased]
+
+### Changed
+
+A commit a campaign makes now says what it did. Three defects in the
+record, one shape: **a number an operator reads as fact was not true.**
+
+An iteration checkpoint read `auto: iteration 1 (90.0%)`. The score in
+it is the score the build was *answering* — the judge runs, the loop
+scores, and only then does the builder build — so the percentage
+described the tree as it stood *before* the commit's own changes, which
+are judged in the next iteration under the next number. A two-iteration
+campaign that converged at 100.0 therefore left `auto: iteration 1
+(0.0%)` and `auto: iteration 1 (90.0%)`: the same iteration number
+twice, and the final score nowhere.
+
+Nowhere, because convergence committed nothing at all. The success path
+reported the previous checkpoint as its own, so the tip of a campaign
+that earned its gate was labelled with the score that prompted its last
+build, and a branch of finished work read like work abandoned.
+
+And nothing in a subject named the scenario, so two scenarios
+converging in one afternoon produced four indistinguishable subjects.
+
+A checkpoint now names the behavior and keeps the score out of the
+subject:
+
+    auto: a quote can be opened from where it is listed, iteration 2
+
+    scored 90.0% before this build; built
+
+The `auto: ` marker stays, because `docs/spec/dossier.md` specifies it
+and the dossier greps for it. The body says *which* score it is, next
+to the action the loop already computed (`built`,
+`reprinted-from-best`, `builder timed out`).
+
+### Added
+
+**A converged campaign closes with a commit of its own**, carrying the
+final score and the rubric version, deliberately *without* the marker:
+
+    a quote can be opened from where it is listed
+
+    converged at 100.0% after 2 iterations against rubric v2
+
+This is the commit an operator turns into a pull request, so it is
+written in the project's own commit style and the dossier must not
+collect it as loop exhaust. A checkpointer that cannot commit no longer
+turns a converged run into a traceback — it falls back to reporting the
+tree as it stands, the rule the timeout record already followed.
+
+The subject is the scenario's `Feature:` line with its first letter
+lowered, read through `ProjectAdapter.behavior_of`, falling back to the
+scenario name when there is no spec glob, no spec whose stem matches, or
+no `Feature:` line. Product already wrote that sentence; lowering one
+letter is the whole of the transformation, and that is a deliberate
+limit. Re-voicing it into the verb-first form both repos' histories use
+("makes a quote openable from where it is listed") means rewriting
+arbitrary English with string rules, which goes wrong on the fourth
+scenario — and asking the builder to summarize its own work would trade
+evidence for a claim, which is the one thing this project does not do. A
+subject worth merging may still want a verb; that edit is the
+operator's.
+
+`docs/spec/dossier.md` gains the rule rather than a schema bump — the
+bundle's shape is unchanged — stating what the marker selects, that a
+closing commit is deliberately absent, and that a consumer reads scores
+from `iterations[]`, where they are typed, and never parses them out of
+a subject. `docs/rolls.md` writes down what a converged branch holds and
+what squashing it costs, which was the one hand-off in a roll that had
+no written answer.
+
 ## [0.25.0] - 2026-11-30
 
 ### Added

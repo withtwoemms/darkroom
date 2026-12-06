@@ -114,6 +114,39 @@ class ProjectAdapter:
     def spec_files(self) -> list[Path]:
         return sorted(self.root.glob(self.spec_glob)) if self.spec_glob else []
 
+    def behavior_of(self, scenario: str) -> str:
+        """The scenario's ``Feature:`` line — product's own sentence for
+        what the scenario is about.
+
+        Used where a machine has to name a behavior to a person (a
+        checkpoint subject, a closing commit) and would otherwise print a
+        snake_case identifier. Product already wrote the sentence; nothing
+        here rewrites it, because de-snake-casing and re-voicing arbitrary
+        English with string rules goes wrong on the fourth scenario.
+
+        Falls back to the scenario name itself when there is no spec glob,
+        no spec whose stem matches, or no ``Feature:`` line in it — so a
+        project with no specs still gets a usable label rather than an
+        error.
+        """
+        if not scenario:
+            return ""
+        for spec in self.spec_files():
+            if spec.stem != scenario:
+                continue
+            try:
+                text = spec.read_text()
+            except OSError:
+                break
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Feature:"):
+                    title = stripped[len("Feature:"):].strip()
+                    if title:
+                        return title
+            break
+        return scenario
+
 
 def _keep_runs(value) -> int | None:
     if value is None:

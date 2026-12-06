@@ -118,6 +118,23 @@ cost.
 A `HARNESS-BLOCKER.md` means the builder believes the exam is wrong.
 Read it in full. Often it is right, and the brief contains the fix.
 
+What a converged campaign leaves behind is a branch of two commit
+kinds. Each iteration is a checkpoint, marked `auto:` and named for the
+scenario and the iteration — a journal of attempts, some of them
+reprinted over. On top of them sits one closing commit, written in the
+project's own commit style with no marker, carrying the final score and
+the rubric it was scored against. That one is the branch's subject, and
+turning it into a pull request is the operator's job, not the loop's:
+the engine writes the scenario's `Feature:` line as product wrote it
+and never tries to re-voice it, so a subject worth merging may still
+want a verb.
+
+Squashing is a choice with a cost. The checkpoints are the only record
+of how many attempts a behavior took and which ones were reprinted
+from; the dossier reads them, and the chronicle narrates from the
+dossier. Squash and that history is the operator's to keep elsewhere or
+to lose.
+
 ### 5. The roll closes, not the scenario
 
 A scenario's gate is not the end. Close the roll with:
