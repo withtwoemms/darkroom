@@ -34,6 +34,53 @@ says what a good record shows, in product's words. Together those two
 are the **proof**, and the builder never sees either. The audit holds
 the exposure and the publication to each other, both ways.
 
+## The ordinary names for these
+
+The four hats are the ordinary stages of delivery. What darkroom
+compresses is the hand-offs between them — four roles, one loop — while
+making the boundaries harder than a team usually keeps them.
+
+| hat | the ordinary name |
+|-----|-------------------|
+| product | acceptance criteria, weighted |
+| engineering | the build, and documenting the interface it chose |
+| QA | test execution and evidence capture |
+| review | acceptance sign-off |
+
+Acceptance testing is the stage that splits in two here, and the split
+is the point. Running the thing and deciding it is what was asked for
+are separate acts: the exposure performs the steps and captures what
+happened, and the review reads that record against criteria it cannot
+see the build for. A step that certifies its own adequacy is not a
+sign-off, which is why these are two hats and not one.
+
+Three things the ordinary stages do not have.
+
+**Acceptance is graded.** A scenario scores rather than passing, so a
+criterion no assertion can express still carries points — and that is
+usually where the value sits. A record can satisfy every machine claim
+and still show something useless to a person; only the review hat can
+say so, and it needs the points to say it with.
+
+**It ratchets.** A gate records the best score a scenario has reached
+and refuses a retreat from it, so acceptance once earned is structural
+rather than a convention somebody remembers. Regression is not a policy
+here; it is a refusal.
+
+**The separation is a capability, not an agreement.** The builder cannot
+read the rubric it is scored against because the vault is outside every
+path it can address, and it cannot see the exposure for the same reason.
+In an organization, separation of duties is a policy people can quietly
+violate, and the usual violation is the author of the code adjusting the
+test until it passes. Here there is nothing to adjust.
+
+That last one is the property worth auditing, because it is the one that
+can go soft without anyone editing a rule. A boundary held by
+addressability fails quietly: something starts reading a tenant-side
+file to decide an operator-side question, and nothing refuses, because
+nothing was asked to. What the tenant's own config may do is report
+work; what it may never do is narrow what is examined.
+
 ## The chain
 
 ```
