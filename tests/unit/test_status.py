@@ -132,6 +132,110 @@ def project(tmp_path, monkeypatch):
     return adapter, state
 
 
+class TestTheThreeSidesCounted:
+    """Specs, proofs and gates, as the standing number. ``preflight``
+    carries the severities; this is what a report reads so nobody has to
+    run a check to say where a project is."""
+
+    def _project(self, tmp_path, monkeypatch, specs=(), proofs=(), gated=()):
+        monkeypatch.setenv("DARKROOM_HOME", str(tmp_path / "home"))
+        root = tmp_path / "tenant"
+        (root / "scenarios").mkdir(parents=True)
+        for name in specs:
+            (root / "scenarios" / f"{name}.feature").write_text("Feature: x\n")
+        for name in proofs:
+            folder = (
+                tmp_path / "home" / "projects" / "press" / "proofs" / name
+            )
+            folder.mkdir(parents=True)
+            (folder / "exposure.toml").write_text(f'name = "{name}"\n')
+        state = tmp_path / "home" / "projects" / "press" / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        if gated:
+            (state / "gates.json").write_text(json.dumps({
+                "schema_version": "1.0",
+                "project": "press",
+                "peaks": [
+                    {"scenario": n, "score": 100.0, "run_id": "r",
+                     "recorded_at": "2026-09-28T15:05:30",
+                     "rubric_version": "1", "commit": "abc"}
+                    for n in gated
+                ],
+            }))
+        adapter = loads_adapter(
+            '[project]\nname = "press"\n'
+            '[scenarios]\nspecs = "scenarios/*.feature"\n',
+            root=root,
+        )
+        work = tmp_path / "work" / "state"
+        work.mkdir(parents=True)
+        return adapter, work
+
+    def test_three_sides_in_agreement_report_matching_numbers(
+        self, tmp_path, monkeypatch
+    ):
+        adapter, state = self._project(
+            tmp_path, monkeypatch,
+            specs=["filed", "sent"], proofs=["filed", "sent"],
+            gated=["filed", "sent"],
+        )
+        counted = assemble_status(adapter, state, now=NOW)["reconciliation"]
+        assert (counted["specs"], counted["proofs"], counted["gates"]) == (2, 2, 2)
+        assert counted["specs_without_proof"] == []
+        assert counted["proofs_without_gate"] == []
+        assert counted["gates_without_proof"] == []
+
+    def test_each_side_names_what_the_others_lack(self, tmp_path, monkeypatch):
+        adapter, state = self._project(
+            tmp_path, monkeypatch,
+            specs=["filed", "written"], proofs=["filed", "sent"],
+            gated=["filed", "departed"],
+        )
+        counted = assemble_status(adapter, state, now=NOW)["reconciliation"]
+        assert counted["specs_without_proof"] == ["written.feature"]
+        assert counted["proofs_without_gate"] == ["sent"]
+        assert counted["gates_without_proof"] == ["departed"]
+
+    def test_the_report_names_the_three_sides(self, tmp_path, monkeypatch):
+        adapter, state = self._project(
+            tmp_path, monkeypatch,
+            specs=["filed", "written"], proofs=["filed", "sent"],
+            gated=["filed", "departed"],
+        )
+        text = dumps_status_markdown(assemble_status(adapter, state, now=NOW))
+        assert "2 spec(s) · 2 proof(s) · 2 gate(s)" in text
+        assert "no proof yet: written.feature" in text
+        assert "not converged yet: sent" in text
+        assert "gated with no proof to defend it: departed" in text
+
+    def test_an_undeclared_pattern_is_not_reported_as_no_specs(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("DARKROOM_HOME", str(tmp_path / "home"))
+        root = tmp_path / "tenant"
+        root.mkdir()
+        folder = tmp_path / "home" / "projects" / "press" / "proofs" / "filed"
+        folder.mkdir(parents=True)
+        (folder / "exposure.toml").write_text('name = "filed"\n')
+        adapter = loads_adapter('[project]\nname = "press"\n', root=root)
+        work = tmp_path / "work" / "state"
+        work.mkdir(parents=True)
+        bundle = assemble_status(adapter, work, now=NOW)
+        assert bundle["reconciliation"]["specs_declared"] is False
+        text = dumps_status_markdown(bundle)
+        assert "no [scenarios] specs declared" in text
+        assert "0 spec(s)" not in text
+
+    def test_separators_do_not_split_a_pair(self, tmp_path, monkeypatch):
+        adapter, state = self._project(
+            tmp_path, monkeypatch, specs=["a-note-is-filed"],
+            proofs=["a_note_is_filed"], gated=["a_note_is_filed"],
+        )
+        counted = assemble_status(adapter, state, now=NOW)["reconciliation"]
+        assert counted["specs_without_proof"] == []
+        assert counted["gates_without_proof"] == []
+
+
 class TestCampaigns:
     def test_iteration_one_opens_a_fresh_campaign(self):
         iterations = [

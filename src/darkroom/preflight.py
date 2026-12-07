@@ -10,7 +10,6 @@ declared contract load? The natural CI job *before* the run that
 
 from __future__ import annotations
 
-import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,8 +17,11 @@ from pathlib import Path
 from darkroom.adapter import (
     CAPTURE_COMMAND,
     LEGACY_CAPTURE_COMMAND,
+    LEGACY_SPECS_KEY,
+    SPECS_KEY,
     ProjectAdapter,
     load_adapter,
+    scenario_key,
 )
 from darkroom.contract import load_contract
 from darkroom.verify import Finding
@@ -42,11 +44,6 @@ class PreflightResult:
     def warnings(self) -> list[Finding]:
         return [f for f in self.findings if f.severity == "warning"]
 
-
-def _stem_key(path: Path) -> str:
-    """Normalized pairing key: 'staff-login.feature' ~ the 'staff_login' proof."""
-    stem = path.name.split(".")[0]
-    return re.sub(r"[-_]", "", stem).lower()
 
 
 def _check_commands(adapter: ProjectAdapter, findings: list[Finding]) -> None:
@@ -175,12 +172,64 @@ def _check_capture_runs(
 
 
 def _check_scenarios(adapter: ProjectAdapter, findings: list[Finding]) -> None:
-    if not adapter.spec_glob:
+    """Reconcile the three sides: specs, proofs, and gates.
+
+    They are not peers, and the severities say which is which. The proofs
+    are the suite -- a proof folder in the operator home is what ``drive``
+    runs and what the judge scores -- so the declared spec pattern can
+    only ever report work, never withhold it:
+
+    * a proof with no gate is silent: a scenario that has not converged
+      yet is the normal state of unfinished work, not a misconfiguration;
+    * a spec with no proof is a note. One tenant carries 219 scenarios
+      with 123 failing, so an error here would bury every real finding
+      under the authoring frontier;
+    * a gate with no proof is an error. The ratchet is recording a peak
+      for something no longer in the suite, so nothing can hold it.
+    """
+    if adapter.specs_key == LEGACY_SPECS_KEY:
         findings.append(
             Finding(
                 severity="warning",
-                code="no-spec-glob",
-                message="no [scenarios] spec_glob declared; spec checks skipped",
+                code="legacy-specs-key",
+                message=(
+                    f"[scenarios] {LEGACY_SPECS_KEY} is now [scenarios] "
+                    f"{SPECS_KEY}. It says which specs are in play for "
+                    "authoring; it does not decide what is examined"
+                ),
+            )
+        )
+    elif adapter.specs_key and adapter.scenario_options.get(LEGACY_SPECS_KEY):
+        findings.append(
+            Finding(
+                severity="warning",
+                code="ambiguous-specs-key",
+                message=(
+                    f"[scenarios] {SPECS_KEY} and [scenarios] "
+                    f"{LEGACY_SPECS_KEY} are both declared; "
+                    f"'{SPECS_KEY}' is read and '{LEGACY_SPECS_KEY}' is "
+                    "ignored"
+                ),
+            )
+        )
+
+    from darkroom.homedir import default_proofs
+    from darkroom.proof import proof_dirs
+
+    proofs = proof_dirs(default_proofs(adapter.name)) if adapter.name else []
+    proof_keys = {scenario_key(p.name) for p in proofs}
+
+    _check_gated_scenarios_have_proofs(adapter, proof_keys, findings)
+
+    if not adapter.specs:
+        findings.append(
+            Finding(
+                severity="warning",
+                code="no-specs-declared",
+                message=(
+                    f"no [scenarios] {SPECS_KEY} declared; specs with no "
+                    "proof cannot be reported"
+                ),
             )
         )
         return
@@ -191,19 +240,12 @@ def _check_scenarios(adapter: ProjectAdapter, findings: list[Finding]) -> None:
             Finding(
                 severity="error",
                 code="no-specs",
-                message=f"spec_glob '{adapter.spec_glob}' matches no files",
+                message=f"[scenarios] {SPECS_KEY} '{adapter.specs}' matches no files",
             )
         )
         return
 
-    # a spec pairs with its proof folder in the home
-    from darkroom.homedir import default_proofs
-    from darkroom.proof import proof_dirs
-
-    proofs = proof_dirs(default_proofs(adapter.name)) if adapter.name else []
-    if proofs:
-        paired_with, keys = "proof", {_stem_key(p) for p in proofs}
-    else:
+    if not proofs:
         findings.append(
             Finding(
                 severity="warning",
@@ -214,12 +256,61 @@ def _check_scenarios(adapter: ProjectAdapter, findings: list[Finding]) -> None:
         return
 
     for spec in specs:
-        if _stem_key(spec) not in keys:
+        if scenario_key(spec.name) not in proof_keys:
             findings.append(
                 Finding(
                     severity="warning",
                     code="unpaired-spec",
-                    message=f"spec '{spec.name}' has no matching {paired_with}",
+                    message=f"spec '{spec.name}' has no matching proof",
+                )
+            )
+
+
+def _check_gated_scenarios_have_proofs(
+    adapter: ProjectAdapter,
+    proof_keys: set[str],
+    findings: list[Finding],
+) -> None:
+    """A recorded peak whose proof is gone is an error.
+
+    The gate file is the ratchet: it holds the best score each scenario
+    has reached and refuses a retreat from it. A peak with no proof
+    behind it cannot be defended -- nothing will measure that scenario
+    again -- so the ratchet is quietly holding a number about work that
+    left the suite. Unlike the other two sides this is never a stage of
+    ordinary progress, which is why it is the one that stops a run.
+
+    An empty home is not exempt. Gates with no proofs at all is the
+    worst form of this, not a state to stay quiet about.
+    """
+    from darkroom.gates import load_gates
+    from darkroom.homedir import gates_file
+
+    path = gates_file(adapter)
+    if not path.exists():
+        return
+    try:
+        recorded = load_gates(path).peaks
+    except (OSError, ValueError, KeyError) as exc:
+        findings.append(
+            Finding(
+                severity="error",
+                code="gates-unreadable",
+                message=f"the gate file does not load: {exc}",
+            )
+        )
+        return
+    for peak in recorded:
+        if scenario_key(peak.scenario) not in proof_keys:
+            findings.append(
+                Finding(
+                    severity="error",
+                    code="gate-without-proof",
+                    message=(
+                        f"a gate records {peak.score:g} for "
+                        f"'{peak.scenario}' and no proof in the home "
+                        "measures it; nothing can hold that peak"
+                    ),
                 )
             )
 

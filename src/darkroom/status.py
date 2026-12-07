@@ -505,6 +505,7 @@ def assemble_status(
             if blocker_text is None
             else {"scenario": blocked_scenario, "text": blocker_text}
         ),
+        "reconciliation": _reconcile(adapter, set(gates)),
         "last_run": _last_run(adapter),
         # the gates above are only as reproducible as the exam that set
         # them, so the report says what version control holds of it
@@ -512,6 +513,44 @@ def assemble_status(
         "queue": _queue(state_dir),
         "metering": metering_info(),
         "spend": usage_all["totals"],
+    }
+
+
+def _reconcile(adapter, gated: set[str]) -> dict:
+    """The three sides of a project, counted and named.
+
+    Specs are what product wrote, proofs are the suite, gates are the
+    peaks the ratchet holds. In agreement the three numbers match and the
+    three lists are empty; a project under active authoring normally has
+    specs ahead of proofs and proofs ahead of gates, which is progress
+    rather than a fault. ``preflight`` is where the same comparison
+    carries severities; here it is the standing number, so a report can
+    say where a project is without anyone running a check.
+    """
+    from darkroom.adapter import scenario_key
+    from darkroom.homedir import default_proofs
+    from darkroom.proof import proof_dirs
+
+    specs = adapter.spec_files()
+    proofs = proof_dirs(default_proofs(adapter.name)) if adapter.name else []
+    proof_keys = {scenario_key(p.name) for p in proofs}
+    gate_keys = {scenario_key(g) for g in gated}
+    return {
+        # whether a pattern is declared at all, so a report does not read
+        # "0 specs" as an absence of specs when it is an absence of a key
+        "specs_declared": bool(adapter.specs),
+        "specs": len(specs),
+        "proofs": len(proofs),
+        "gates": len(gated),
+        "specs_without_proof": sorted(
+            s.name for s in specs if scenario_key(s.name) not in proof_keys
+        ),
+        "proofs_without_gate": sorted(
+            p.name for p in proofs if scenario_key(p.name) not in gate_keys
+        ),
+        "gates_without_proof": sorted(
+            g for g in gated if scenario_key(g) not in proof_keys
+        ),
     }
 
 
@@ -623,6 +662,39 @@ def dumps_status_markdown(bundle: dict) -> str:
             lines.append(detail)
     else:
         lines.append("(nothing has run)")
+    # the three sides, inside convergence rather than under a heading of
+    # their own: the report's shape is fixed, and what the suite consists
+    # of is part of saying how it converged
+    counted = bundle.get("reconciliation")
+    if counted:
+        lines.append("")
+        if not counted["specs_declared"]:
+            lines.append(
+                f"{counted['proofs']} proof(s) · {counted['gates']} gate(s); "
+                "no [scenarios] specs declared, so specs with no proof "
+                "cannot be reported"
+            )
+        else:
+            lines.append(
+                f"{counted['specs']} spec(s) · {counted['proofs']} proof(s) · "
+                f"{counted['gates']} gate(s)"
+            )
+            if counted["specs_without_proof"]:
+                lines.append(
+                    "- no proof yet: "
+                    + ", ".join(counted["specs_without_proof"])
+                )
+        if counted["proofs_without_gate"]:
+            lines.append(
+                "- not converged yet: "
+                + ", ".join(counted["proofs_without_gate"])
+            )
+        if counted["gates_without_proof"]:
+            # the one side that is never a stage of progress
+            lines.append(
+                "- gated with no proof to defend it: "
+                + ", ".join(counted["gates_without_proof"])
+            )
     lines += ["", "## last run", ""]
     last = bundle.get("last_run")
     if last is None:

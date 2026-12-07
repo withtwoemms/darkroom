@@ -376,6 +376,10 @@ class SealedRubrics:
 
     text: str
     versions: dict[str, str]
+    # the scenario each sealed rubric covers. The proofs are what is
+    # being judged, so this -- not a pattern in the tenant's config --
+    # is the set everything else in the prompt is assembled for.
+    scenarios: tuple[str, ...] = ()
 
     @property
     def digest(self) -> str:
@@ -422,35 +426,52 @@ class AgentJudge:
     def _sealed_rubrics(self, scenario: str | None) -> SealedRubrics:
         sections = []
         versions: dict[str, str] = {}
+        names: list[str] = []
         for feature_id in self.vault.list():
             text = self.vault.read(feature_id)
             try:
                 rubric = tomllib.loads(text)
             except ValueError:
                 rubric = {}
-            if scenario is not None:
-                name = rubric.get("scenario", feature_id.replace("-", "_"))
-                if name != scenario:
-                    continue
+            name = rubric.get("scenario", feature_id.replace("-", "_"))
+            if scenario is not None and name != scenario:
+                continue
             sections.append(text)
             versions[feature_id] = str(rubric.get("version", ""))
+            names.append(name)
         if not sections:
             raise LoopError(
                 f"no rubric in the vault covers scenario '{scenario}'"
             )
-        return SealedRubrics(text="\n\n".join(sections), versions=versions)
+        return SealedRubrics(
+            text="\n\n".join(sections),
+            versions=versions,
+            scenarios=tuple(names),
+        )
 
-    def _surfaces_text(self, ctx: LoopContext, scenario: str | None) -> str:
-        """The inventory of what engineering published beside each spec in
-        scope — addresses only. The ``.surfaces`` file's descriptions and
-        notes are builder prose and never reach the judge: a judge handed
-        the builder's account of the change starts scoring the account."""
+    def _surfaces_text(
+        self, ctx: LoopContext, scenarios: tuple[str, ...]
+    ) -> str:
+        """The inventory of what engineering published for each scenario
+        being judged — addresses only. The ``.surfaces`` file's
+        descriptions and notes are builder prose and never reach the
+        judge: a judge handed the builder's account of the change starts
+        scoring the account.
+
+        The scenarios come from the sealed rubrics, and each one's spec is
+        found by name. Walking the tenant's declared spec pattern instead
+        meant a spec outside that pattern silently contributed nothing
+        here: the proof still ran, still scored and still wrote a gate,
+        but the judge assessed it without the surfaces the builder had
+        published for it. A line in the tenant's own config could lower
+        how well-informed its own judging was.
+        """
         from darkroom.surfaces import SurfacesError, inventory, load_surfaces, surfaces_path
 
         sections = []
-        for spec in ctx.adapter.spec_files():
-            stem = spec.name.split(".", 1)[0]
-            if scenario is not None and stem != scenario:
+        for name in scenarios:
+            spec = ctx.adapter.spec_for(name)
+            if spec is None:
                 continue
             path = surfaces_path(spec)
             if not path.is_file():
@@ -459,7 +480,7 @@ class AgentJudge:
                 listed = inventory(load_surfaces(path))
             except (SurfacesError, OSError):
                 listed = "(unreadable — see darkroom audit)"
-            sections.append(f"### {stem}\n\n{listed or '(nothing published)'}")
+            sections.append(f"### {name}\n\n{listed or '(nothing published)'}")
         return "\n\n".join(sections) if sections else "(nothing published)"
 
     def _evidence_text(self, manifest, run_dir: Path, scenario: str | None) -> str:
@@ -492,7 +513,7 @@ class AgentJudge:
             _template_for(self.config, JUDGE_TEMPLATE),
             {
                 "rubric": sealed.text,
-                "surfaces": self._surfaces_text(ctx, ctx.scenario),
+                "surfaces": self._surfaces_text(ctx, sealed.scenarios),
                 "evidence": self._evidence_text(
                     manifest, run_dir, ctx.scenario
                 ),

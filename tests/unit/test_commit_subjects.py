@@ -24,7 +24,7 @@ def _tenant(tmp_path, spec: str | None, name="a_quote_opens"):
     if spec is not None:
         (root / "scenarios" / f"{name}.feature").write_text(spec)
     return ProjectAdapter(
-        root=root, name="t", spec_glob="scenarios/*.feature"
+        root=root, name="t", scenario_options={"specs": "scenarios/*.feature"}
     )
 
 
@@ -56,7 +56,7 @@ class TestTheBehaviorAScenarioNames:
         adapter = _tenant(tmp_path, spec)
         assert adapter.behavior_of("a_quote_opens") == "a_quote_opens"
 
-    def test_a_project_with_no_spec_glob_names_itself(self, tmp_path):
+    def test_a_project_with_no_specs_at_all_names_itself(self, tmp_path):
         adapter = ProjectAdapter(root=tmp_path, name="t")
         assert adapter.behavior_of("a_quote_opens") == "a_quote_opens"
 
