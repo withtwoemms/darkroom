@@ -62,6 +62,31 @@ author skill's "witness absence with a positive" rule is rewritten: the
 positive is now the settling expectation beside the absence rather than
 a substitute for it.
 
+### Fixed
+
+**A refused request reports the refusal, not a bad path.** An `http`
+step resolved its `save` extractions before it evaluated its `expect`
+table, so a step declaring `status = 201` and `save = { note_id =
+"$.[0].id" }` against a request the service refused failed with `path
+'$.[0].id' not found in response body`. The status the author asked to
+be told about was never read. The transcript held the truth — a 400 and
+an error code — and the operator went looking at their path first,
+because that is what the engine said was wrong.
+
+Expectations are now answered first, and a step whose expectation fails
+extracts nothing. "The response was 400, expected 201" is a diagnosis;
+"path not found" is a riddle whose answer is in another file. A value
+pulled from a response the author did not ask for is not worth keeping
+either: a later step that interpolates it is skipped naming the step
+that owed it, which is the cause rather than the symptom.
+
+A bodyless response was the sharper form of the same defect — a save
+against a 204 or an empty 200 raised `cannot save from a non-JSON
+response` before any declared status was read, so an exposure asking
+about an empty response could not be told what it actually got.
+`docs/spec/drive-scripts.md` states the order under execution
+semantics; no schema version, because no key changed.
+
 ## [0.26.0] - 2026-12-06
 
 ### Changed

@@ -56,7 +56,9 @@ Interpolation: ``{name}`` from saved values, ``{base_url}``,
 ``{keys.<n>.public}``, and the call form ``{sign(keys.<n>, <var>)}``.
 A step whose ``expect`` fails stops its scenario (later steps skipped);
 evidence captured before the check is kept — a failing scenario is still
-judgeable, which is the point.
+judgeable, which is the point. Its expectations are answered before its
+``save`` extractions, so a refused request reports as the refusal it was
+and not as a path missing from the error body.
 """
 
 from __future__ import annotations
@@ -423,6 +425,20 @@ def _run_http_step(
     )
     transcript = json.loads(Path(path).read_text())
 
+    expect = ctx.interpolate_json(step.get("expect", {}))
+    detail, found = _evaluate_expect(expect, transcript)
+    _log_expect_witness(capture, step["name"], expect, found, detail)
+    if detail is not None:
+        # The step's own expectation is what its author wrote down to be told
+        # about, so it is answered first. Saving ahead of it reported a
+        # refused request as a bad path -- a 400 whose error body has no
+        # `$.[0].id` in it fails the save, and the operator is told their
+        # path is wrong about a request that never succeeded. A value
+        # extracted from a response the author did not ask for is not worth
+        # having either: a later step that needed it is skipped naming this
+        # step, which is the true cause.
+        return transcript, detail
+
     for var, save_path in step.get("save", {}).items():
         try:
             payload = json.loads(transcript["response"]["body"])
@@ -431,9 +447,6 @@ def _run_http_step(
                 f"step '{step['name']}': cannot save from a non-JSON response"
             ) from None
         ctx.values[var] = str(_dot_path(payload, save_path))
-    expect = ctx.interpolate_json(step.get("expect", {}))
-    detail, found = _evaluate_expect(expect, transcript)
-    _log_expect_witness(capture, step["name"], expect, found, detail)
     return transcript, detail
 
 

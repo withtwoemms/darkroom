@@ -566,6 +566,13 @@ witness is a vacuous pass, not proof.
   are skipped, later scenarios still run. Evidence captured before
   the failure is kept — **a failing scenario is still judgeable,
   which is the point**.
+- **A step answers its own expectation before it extracts**: `expect`
+  is evaluated first, and a step whose expectation fails performs no
+  `save`. The declared expectation is what the author asked to be told
+  about, and a path resolved ahead of it reports a refused request as
+  a missing path — a riddle whose answer is in the transcript. A later
+  step that interpolates the unsaved value is skipped naming this one,
+  which is the true cause.
 - A scenario that cannot even boot is recorded as a failed scenario
   (a single failed `serve` step), never as a failed drive.
 - In container mode, an `environment` log item recording image
