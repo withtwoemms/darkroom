@@ -1,6 +1,6 @@
 # Regression Gates
 
-**Format:** JSON · **Schema version:** 1.0 · **File:**
+**Format:** JSON · **Schema version:** 1.1 · **File:**
 `~/.darkroom/projects/<name>/state/gates.json` in the operator home by
 default (since darkroom 0.20); a tenant that declares `[evidence]
 gates = "evidence-gates.json"` keeps it committed beside its code
@@ -49,6 +49,7 @@ Peak record:
 | `recorded_at` | string | yes | ISO 8601 timestamp of the recording |
 | `rubric_version` | string | no (default `""`) | rubric version the peak was scored under |
 | `commit` | string | no (default `""`) | the retreat point: the commit that achieved the peak |
+| `tree` | string | no (added in 1.1; default `""`) | the content that commit held — the retreat point's other half |
 
 ## Check semantics
 
@@ -94,7 +95,10 @@ taken when `provenance.tenant_dirty` is true — the uncommitted work is
 part of what scored, so that commit describes the evidence no better
 than any other, and recording it would read as clean provenance and
 report nothing. A supplied `commit` always wins, and one that disagrees
-with the provenance still reports `commit-mismatch`.
+with the provenance still reports `commit-mismatch`. The `tree` resolves
+by the same rules and from the same source — a tree taken from the
+provenance beside a commit the caller supplied would describe two
+different states and read as though it described one.
 
 ## Provenance findings
 
@@ -130,16 +134,51 @@ says there is no commit to be wrong. A gate whose peak records none
 asserts a floor with no way back to the tree that cleared it, which is
 why the absence is reportable even though nothing is being contradicted.
 
+## Reaching a retreat point
+
+A `commit` records where the tree was; it does not keep it there. The
+ordinary delivery workflow rewrites commits — a squash merge replaces a
+branch's history with one commit of its own, and rewording a checkpoint
+amends the sha a gate may already have written down. A recorded commit
+can therefore be in no branch at all, kept only by the reflog until
+`gc.pruneExpire` passes.
+
+`tree` is the half that survives that. A git tree id names content, so
+it is unchanged by a reword, an amend, a rebase, a cherry-pick, and by a
+squash merge whose result holds the same content. What it cannot do is
+keep anything alive: prune the last commit reaching a tree and the tree
+is pruned with it.
+
+The two are therefore recorded and read together, and a reader of a
+gates file SHOULD distinguish:
+
+| State | Meaning |
+|-------|---------|
+| held | a ref reaches the recorded commit |
+| content-held | no ref reaches the commit, but a ref's tree is the recorded `tree` — the retreat point moved rather than went |
+| unreachable | the commit object exists, no ref reaches it, no ref carries its content: reflog only, and `gc` is the clock |
+| gone | the commit object no longer exists and no ref carries its content |
+| unrecorded | the peak names neither |
+
+A reader MUST NOT treat any of these as a gate failure. The score was
+earned; what a lost retreat point costs is the way back, which is the
+operator's to restore. Reporting it while the objects still exist is the
+whole point: an operator told nothing learns at the next `git gc`, and
+by then there is nothing to tag.
+
 ## Versioning
 
 `schema_version` follows the shared policy in [README.md](README.md).
-An absent `schema_version` means `"1.0"`.
+An absent `schema_version` means `"1.0"`. A 1.0 file loads unchanged:
+its peaks have no `tree`, and a consumer MUST treat the absence as
+unknown rather than as a defect, since every peak recorded before 1.1
+has none.
 
 ## Example
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "project": "relay-service",
   "peaks": [
     {
@@ -148,7 +187,8 @@ An absent `schema_version` means `"1.0"`.
       "run_id": "20260922T081500-3f2a",
       "recorded_at": "2026-09-22T08:17:02+00:00",
       "rubric_version": "2",
-      "commit": "9c1e2f4"
+      "commit": "9c1e2f4",
+      "tree": "4b825dc"
     }
   ]
 }

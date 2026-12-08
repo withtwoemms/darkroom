@@ -10,12 +10,18 @@ mismatch reports ``stale-peak`` (re-baseline needed), never
 ``check_gates`` and ``update_gates`` are pure functions; the gates file
 is committed JSON, so deliberate gate edits stay visible in history.
 
-``retreat_point`` decides which commit a peak records. The evaluation
+``retreat_point`` decides which commit a peak records, and
+``retreat_tree`` the content that commit held. The evaluation
 already names the commit its evidence was judged against, so that is
 what is recorded unless the caller names one explicitly -- a retreat
 point asked of the operator's memory is a retreat point sometimes left
 blank, and a peak with no commit is a floor with no way back to the tree
-that cleared it.
+that cleared it. The tree is recorded beside the commit because the
+workflow rewrites commits: a reword, an amend, a rebase or a squash
+leaves a different sha over identical content, and three retreat points
+in the field were orphaned that way (a fourth recorded no commit at
+all, which is what ``no-retreat-point`` reports). ``darkroom.retreat`` is what reads
+the pair back.
 
 ``provenance_findings`` inspects what an evaluation says about its own
 making before a peak is ratcheted from it — the commit it was judged
@@ -36,7 +42,7 @@ from pathlib import Path
 
 from darkroom.evaluation import Evaluation
 
-CURRENT_GATES_SCHEMA_VERSION = "1.0"
+CURRENT_GATES_SCHEMA_VERSION = "1.1"
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,7 @@ class PeakRecord:
     recorded_at: datetime
     rubric_version: str = ""
     commit: str = ""
+    tree: str = ""  # the content the commit held; survives a rewrite the sha does not
 
 
 @dataclass
@@ -104,6 +111,39 @@ def retreat_point(evaluation: Evaluation, commit: str = "") -> str:
     if provenance.get("tenant_dirty"):
         return ""
     return str(provenance.get("tenant_commit", ""))
+
+
+def retreat_tree(
+    evaluation: Evaluation, commit: str = "", tree: str = ""
+) -> str:
+    """The tree a peak should record beside the ``commit`` it is recording.
+
+    The commit is an argument because the tree has to belong to it. An
+    explicit ``tree`` wins, as an explicit commit does. Otherwise the
+    evaluation's ``tenant_tree`` stands in only when the evaluation was
+    judged against this very commit -- a tree taken from the provenance
+    beside a commit that came from somewhere else describes two
+    different states and reads as though it described one, which is the
+    defect this field exists to close and must not introduce.
+
+    A git tree id names content rather than history, so it is the same
+    id after a reword, an amend, a rebase, or a cherry-pick — every
+    rewrite that orphaned a retreat point in the field left the tree
+    untouched. What it cannot do is keep anything alive: prune the last
+    commit reaching a tree and the tree goes with it. It says *which*
+    content cleared the gate, so a surviving commit can be recognized
+    as that content or ruled out; being told in time is the reporting
+    half's job.
+    """
+    if tree:
+        return tree
+    provenance = evaluation.provenance or {}
+    if provenance.get("tenant_dirty"):
+        return ""
+    judged = str(provenance.get("tenant_commit", ""))
+    if commit and judged and judged != commit:
+        return ""
+    return str(provenance.get("tenant_tree", ""))
 
 
 def provenance_findings(
@@ -202,6 +242,7 @@ def dumps_gates(gates: GateFile) -> str:
                     "recorded_at": p.recorded_at.isoformat(),
                     "rubric_version": p.rubric_version,
                     "commit": p.commit,
+                    "tree": p.tree,
                 }
                 for p in sorted(gates.peaks, key=lambda p: p.scenario)
             ],
@@ -227,6 +268,7 @@ def loads_gates(text: str) -> GateFile:
                 recorded_at=datetime.fromisoformat(p["recorded_at"]),
                 rubric_version=p.get("rubric_version", ""),
                 commit=p.get("commit", ""),
+                tree=p.get("tree", ""),
             )
             for p in data.get("peaks", [])
         ],
@@ -313,6 +355,7 @@ def update_gates(
     gates: GateFile,
     evaluation: Evaluation,
     commit: str = "",
+    tree: str = "",
 ) -> tuple[GateFile, list[GateFinding]]:
     """Ratchet peaks upward from an evaluation; returns the new gate file.
 
@@ -334,6 +377,7 @@ def update_gates(
                 recorded_at=now,
                 rubric_version=evaluation.rubric_version,
                 commit=commit,
+                tree=tree,
             )
         elif finding.kind == "held" and finding.score is not None:
             peak = finding.peak
@@ -345,6 +389,7 @@ def update_gates(
                     recorded_at=now,
                     rubric_version=evaluation.rubric_version,
                     commit=commit,
+                    tree=tree,
                 )
 
     new_gates = GateFile(

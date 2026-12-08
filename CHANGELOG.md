@@ -62,6 +62,42 @@ author skill's "witness absence with a positive" rule is rewritten: the
 positive is now the settling expectation beside the absence rather than
 a substitute for it.
 
+**A gate records the content it was cleared on, not only the commit, and
+`status` says which retreat points are still reachable.** A peak names
+the commit that achieved it so there is somewhere to retreat to, and the
+ordinary delivery workflow does not keep that name: a squash merge
+replaces a branch's commits with one of its own, and rewording a
+checkpoint — which every converged branch wanted before 0.26 named its
+own closing commit — amends the sha the gate had already written down.
+Measured in one tenant's ten gates: three commits in no branch and
+absent from the reflog, two of them orphaned before their pull request
+was opened, plus one peak naming no commit at all. `gate check` passed
+on every one of them, because nothing looked.
+
+Peaks now carry a `tree` beside the `commit` (gates **1.1**, additive),
+stamped as `provenance.tenant_tree` when the judge records what it
+scored (evaluation **1.2**, additive). A git tree id names content, so it
+is the same id after a reword, an amend, a rebase, a cherry-pick, or a
+squash whose result holds the same content — every rewrite that orphaned
+a retreat point in the field left the tree untouched. A tree is only
+ever recorded beside the commit it belongs to: name a commit the
+evidence was not judged against and the peak takes `commit-mismatch`
+and no tree, because a pair describing two states would read as though
+it described one.
+
+What a tree cannot do is keep anything alive: prune the last commit
+reaching it and the tree goes too. So the two halves ship together.
+`darkroom status` grows a **retreat points** section reading the pair
+back against the tenant, which distinguishes a retreat point that *moved*
+from one that is *gone* — `held`, `content-held` (the commit was
+rewritten, a ref still carries the content), `unreachable` (reflog only,
+and `gc.pruneExpire` is the clock), `gone`, `unrecorded`. Only the last
+three warn, since content on a ref is a way back. A tenant that is not a
+git repository reports `unknown` rather than a loss, so nobody is sent
+looking for something that was never there. None of it is a gate
+failure: the score was earned, and what a lost retreat point costs is
+the way back.
+
 ### Fixed
 
 **A gate's retreat point is taken from the evidence instead of asked of
