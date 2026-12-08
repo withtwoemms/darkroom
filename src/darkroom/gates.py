@@ -10,6 +10,13 @@ mismatch reports ``stale-peak`` (re-baseline needed), never
 ``check_gates`` and ``update_gates`` are pure functions; the gates file
 is committed JSON, so deliberate gate edits stay visible in history.
 
+``retreat_point`` decides which commit a peak records. The evaluation
+already names the commit its evidence was judged against, so that is
+what is recorded unless the caller names one explicitly -- a retreat
+point asked of the operator's memory is a retreat point sometimes left
+blank, and a peak with no commit is a floor with no way back to the tree
+that cleared it.
+
 ``provenance_findings`` inspects what an evaluation says about its own
 making before a peak is ratcheted from it — the commit it was judged
 against, whether that tree was clean, whether the rubric version it
@@ -70,9 +77,33 @@ def has_regressions(findings: list[GateFinding]) -> bool:
 
 @dataclass(frozen=True)
 class ProvenanceFinding:
-    kind: str  # "no-provenance" | "commit-mismatch" | "dirty-tree"
-    #          | "rubric-version-mismatch"
+    kind: str  # "no-retreat-point" | "no-provenance" | "commit-mismatch"
+    #          | "dirty-tree" | "rubric-version-mismatch"
     message: str
+
+
+def retreat_point(evaluation: Evaluation, commit: str = "") -> str:
+    """The commit a peak ratcheted from this evaluation should record.
+
+    An explicit ``commit`` always wins: the caller may know something
+    the evidence does not, and naming one that disagrees with the
+    provenance still reports ``commit-mismatch``. With none given, the
+    evaluation's own ``tenant_commit`` stands in — it is the commit the
+    evidence was actually judged against, which is the value the
+    operator would otherwise be retyping from it.
+
+    A tree that was dirty when judged yields nothing. The uncommitted
+    work is part of what scored, so its ``tenant_commit`` describes the
+    evidence no better than any other sha, and adopting it would assert
+    a tree that never existed. Recording nothing is reported by
+    ``no-retreat-point``; recording the sha would not be reported at all.
+    """
+    if commit:
+        return commit
+    provenance = evaluation.provenance or {}
+    if provenance.get("tenant_dirty"):
+        return ""
+    return str(provenance.get("tenant_commit", ""))
 
 
 def provenance_findings(
@@ -87,6 +118,17 @@ def provenance_findings(
     """
     provenance = evaluation.provenance or {}
     findings: list[ProvenanceFinding] = []
+
+    if not commit:
+        findings.append(
+            ProvenanceFinding(
+                "no-retreat-point",
+                (
+                    "the peak would record no commit, so the gate asserts a "
+                    "floor with no way back to the tree that cleared it"
+                ),
+            )
+        )
 
     if commit and not provenance:
         findings.append(

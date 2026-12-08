@@ -62,6 +62,33 @@ author skill's "witness absence with a positive" rule is rewritten: the
 positive is now the settling expectation beside the absence rather than
 a substitute for it.
 
+### Fixed
+
+**A gate's retreat point is taken from the evidence instead of asked of
+the operator.** `darkroom gate update --commit` defaulted to the empty
+string, so a peak ratcheted by hand recorded whatever the operator
+remembered to type, or nothing. The evaluation being ratcheted already
+names the commit its evidence was judged against, and did so in every
+on-demand evaluation measured across a tenant's history — the flag was
+asking for a value the engine had been handed. It is now the default;
+an explicit `--commit` still wins, and one that disagrees with the
+provenance still reports `commit-mismatch`. A tree that was dirty when
+judged yields nothing, because the uncommitted work is part of what
+scored and the commit it sat on describes the evidence no better than
+any other sha would.
+
+**A peak recorded with no commit is now a provenance finding
+(`no-retreat-point`).** The guard had four checks and all of them were
+about a recorded commit being wrong about the evidence; none fired when
+there was no commit to be wrong, so `--strict-provenance` passed the one
+case with the least provenance of all. A gate whose peak records no
+commit asserts a floor with no way back to the tree that cleared it,
+which is the strongest reason to say something and was the only case
+that said nothing. Found in a tenant's gates, where one scenario had
+carried a score of 100 and an empty retreat point since the day it
+converged, and `gate check` had been passing on it ever since.
+`docs/spec/gates.md` stays at **1.0** — no field changed.
+
 ## [0.26.0] - 2026-12-06
 
 ### Changed
