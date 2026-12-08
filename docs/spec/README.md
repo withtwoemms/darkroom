@@ -13,13 +13,13 @@ package.
 |------|--------|----------------|
 | [manifest.md](manifest.md) | run manifest (JSON) | 2.1 |
 | [contract.md](contract.md) | evidence contract (TOML) | 1.0 |
-| [evaluation.md](evaluation.md) | evaluation (JSON) | 1.1 |
-| gates.md | regression gates (JSON) | 1.0 |
+| [evaluation.md](evaluation.md) | evaluation (JSON) | 1.2 |
+| gates.md | regression gates (JSON) | 1.1 |
 | tickets.md | tickets (Markdown + frontmatter) | 1.0 |
 | [proofs.md](proofs.md) | proofs: `exposure.toml` + `rubric.toml`, one sealed folder; backdrops; the `.surfaces` file | 1.0 |
 | drive-scripts.md | the exposure's step vocabulary (TOML); the standalone `.drive.toml` file is retired | 1.10 |
 | role-hooks.md | judge/builder hook contract | 1.1 |
-| dossier.md | cross-run dossier bundle (JSON) | 1.2 |
+| dossier.md | cross-run dossier bundle (JSON) | 1.3 |
 
 These pages are formats, not process. For how a roll travels from a
 ticket to a gated behaviour — who writes which file, and what each

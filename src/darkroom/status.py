@@ -38,6 +38,7 @@ from darkroom.dossier import _evaluations, _parse_builder_log, _usage, spend_dir
 from darkroom.gallery import load_evaluation_lenient
 from darkroom.gates import load_gates
 from darkroom.loop import BLOCKER_FILENAME, CAMPAIGN_FILENAME, TIMED_OUT, score_for
+from darkroom.retreat import CONTENT_HELD, GONE, HELD, UNKNOWN, UNREACHABLE, UNRECORDED
 from darkroom.tickets import TicketStore
 from darkroom.usage import read_usage
 
@@ -424,15 +425,35 @@ def assemble_status(
 
     gates: dict[str, dict] = {}
     from darkroom.homedir import exam_versioning, gates_file
+    from darkroom.retreat import reachability
 
     gates_path = gates_file(adapter)
     if gates_path.exists():
         try:
-            for peak in load_gates(gates_path).peaks:
+            peaks = load_gates(gates_path).peaks
+            # A gate's retreat point is the one part of a peak that the
+            # file cannot vouch for: the repository decides whether the
+            # commit it names still exists, and squash merges and
+            # reworded checkpoints routinely decide that it does not.
+            # Asking costs two git calls for the whole file, and the
+            # answer has a deadline -- gc.pruneExpire -- so a report
+            # that leaves it out is a report that arrives too late.
+            left = {r.scenario: r for r in reachability(adapter.root, peaks)}
+            for peak in peaks:
+                retreat = left.get(peak.scenario)
                 gates[peak.scenario] = {
                     "score": peak.score,
                     "recorded_at": peak.recorded_at.isoformat(),
                     "rubric_version": peak.rubric_version,
+                    "commit": peak.commit,
+                    "tree": peak.tree,
+                    "retreat": None
+                    if retreat is None
+                    else {
+                        "state": retreat.state,
+                        "held_by": retreat.held_by,
+                        "at_risk": retreat.at_risk,
+                    },
                 }
         except (OSError, ValueError, KeyError):
             gates = {}
@@ -506,6 +527,22 @@ def assemble_status(
             else {"scenario": blocked_scenario, "text": blocker_text}
         ),
         "reconciliation": _reconcile(adapter, set(gates)),
+        # Summarized as well as carried per scenario: a gate with no
+        # proof to defend it is in `gates` and in no scenario row, so a
+        # reader working from the convergence table alone would miss
+        # exactly the gates most likely to have been left behind.
+        "retreat": {
+            "counts": _retreat_counts(gates),
+            "at_risk": [
+                {
+                    "scenario": name,
+                    "state": (gate.get("retreat") or {}).get("state"),
+                    "commit": gate.get("commit", ""),
+                }
+                for name, gate in sorted(gates.items())
+                if (gate.get("retreat") or {}).get("at_risk")
+            ],
+        },
         "last_run": _last_run(adapter),
         # the gates above are only as reproducible as the exam that set
         # them, so the report says what version control holds of it
@@ -514,6 +551,21 @@ def assemble_status(
         "metering": metering_info(),
         "spend": usage_all["totals"],
     }
+
+
+def _retreat_counts(gates: dict[str, dict]) -> dict:
+    """How many gates are in each retreat state, highest concern first.
+
+    Ordered rather than sorted alphabetically: a reader scanning this
+    should meet ``gone`` before ``held``.
+    """
+    order = [GONE, UNREACHABLE, UNRECORDED, CONTENT_HELD, HELD, UNKNOWN]
+    tally: dict[str, int] = {}
+    for gate in gates.values():
+        state = (gate.get("retreat") or {}).get("state")
+        if state:
+            tally[state] = tally.get(state, 0) + 1
+    return {state: tally[state] for state in order if state in tally}
 
 
 def _reconcile(adapter, gated: set[str]) -> dict:
@@ -634,6 +686,13 @@ def dumps_status_markdown(bundle: dict) -> str:
     exam = bundle.get("exam") or {}
     if exam.get("warning"):
         lines.append(f"warning: {exam['warning']}")
+    retreat = bundle.get("retreat") or {}
+    at_risk = retreat.get("at_risk") or []
+    if at_risk:
+        lines.append(
+            f"warning: {len(at_risk)} gate(s) assert a floor with no way back "
+            "to the tree that cleared it"
+        )
     lines += ["", "## convergence", ""]
     if bundle["scenarios"]:
         lines.append("| scenario | state | iters | trajectory | best | gate | metered |")
@@ -719,6 +778,37 @@ def dumps_status_markdown(bundle: dict) -> str:
         lines.append(exam.get("warning") or state)
         for path in exam.get("uncommitted", []):
             lines.append(f"- {path}")
+    lines += ["", "## retreat points", ""]
+    counted = retreat.get("counts") or {}
+    if not counted:
+        lines.append("no gates recorded")
+    elif set(counted) == {UNKNOWN}:
+        lines.append(
+            f"unknown — git did not answer for {bundle['project']}'s tenant"
+        )
+    elif not at_risk:
+        lines.append(
+            f"{sum(counted.values())} gate(s), every retreat point still "
+            "reachable"
+        )
+    else:
+        for item in at_risk:
+            commit = (item.get("commit") or "")[:12]
+            lines.append(
+                f"- {item['scenario']}: {item.get('state')}"
+                + (f" ({commit})" if commit else " (no commit recorded)")
+            )
+        lines.append("")
+        lines.append(
+            "a tag on each is the cheapest repair; gc.pruneExpire is the clock"
+        )
+    if counted.get(CONTENT_HELD):
+        # Not a warning: the content is on a ref, so the way back exists
+        # and only the name of it moved. Worth repointing at leisure.
+        lines.append(
+            f"{counted[CONTENT_HELD]} gate(s) name a commit that was "
+            "rewritten; a ref still carries the content"
+        )
     lines += ["", "## blocker", ""]
     blocker = bundle["blocker"]
     if blocker is None:

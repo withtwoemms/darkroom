@@ -343,13 +343,20 @@ def _file_digest(path: Path) -> str:
         return ""
 
 
-def _tenant_state(root: Path) -> tuple[str, bool]:
-    """The tenant's HEAD and whether its tree was dirty when judged.
+def _tenant_state(root: Path) -> tuple[str, str, bool]:
+    """The tenant's HEAD, the content that HEAD held, and whether its
+    tree was dirty when judged.
 
     The evidence digest says what was scored; the commit says what
     produced it. A dirty tree means the commit does not fully describe
     the evidence, which is exactly what a gate ratcheted from it would
     be claiming — so it is recorded rather than inferred later.
+
+    The tree id is recorded too because the commit is the half that does
+    not survive. Rewording a checkpoint, amending, rebasing or squashing
+    a branch all leave a new sha over the same content, and a gate that
+    wrote only the sha down is left naming a commit in no branch. The
+    tree id is unchanged by every one of those.
     """
 
     def git(*args: str) -> str:
@@ -362,9 +369,13 @@ def _tenant_state(root: Path) -> tuple[str, bool]:
         ).stdout.strip()
 
     try:
-        return git("rev-parse", "HEAD"), git("status", "--porcelain") != ""
+        return (
+            git("rev-parse", "HEAD"),
+            git("rev-parse", "HEAD^{tree}"),
+            git("status", "--porcelain") != "",
+        )
     except (OSError, subprocess.SubprocessError):
-        return "", False
+        return "", "", False
 
 
 @dataclass(frozen=True)
@@ -550,7 +561,7 @@ class AgentJudge:
                 f"judge agent wrote no evaluation at {evaluation_out}; "
                 "a missing score is not a zero"
             )
-        commit, dirty = _tenant_state(Path(ctx.adapter.root))
+        commit, tree, dirty = _tenant_state(Path(ctx.adapter.root))
         provenance = {
             "origin": self.origin,
             "judged_at": datetime.now().isoformat(),
@@ -562,6 +573,7 @@ class AgentJudge:
             "rubric_sha256": sealed.digest,
             "rubric_versions": dict(sealed.versions),
             "tenant_commit": commit,
+            "tenant_tree": tree,
             "tenant_dirty": dirty,
         }
         _stamp_provenance(evaluation_out, provenance)

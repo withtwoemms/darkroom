@@ -151,6 +151,48 @@ class TestGateCommands:
         written = json.loads((tmp_path / "evidence-gates.json").read_text())
         assert written["peaks"][0]["commit"] == "45939720b304"
 
+    def test_the_tree_is_recorded_beside_the_commit(self, tmp_path, monkeypatch):
+        """The commit is the half that does not survive a rewrite, so the
+        content it held is written down beside it."""
+        monkeypatch.chdir(tmp_path)
+        evaluation = _write_evaluation(
+            tmp_path / "eval.json",
+            earned=9,
+            provenance={
+                "tenant_commit": "45939720b304",
+                "tenant_tree": "7ee0a1b2c3d4",
+                "tenant_dirty": False,
+            },
+        )
+        assert main(["gate", "update", str(evaluation)]) == 0
+        written = json.loads((tmp_path / "evidence-gates.json").read_text())
+        assert written["schema_version"] == "1.1"
+        assert written["peaks"][0]["commit"] == "45939720b304"
+        assert written["peaks"][0]["tree"] == "7ee0a1b2c3d4"
+
+    def test_a_typed_commit_does_not_borrow_the_evidence_tree(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """An operator naming a commit the evidence was not judged against
+        gets `commit-mismatch`, and no tree -- recording the judged
+        commit's tree beside their commit would describe two states and
+        read as one."""
+        monkeypatch.chdir(tmp_path)
+        evaluation = _write_evaluation(
+            tmp_path / "eval.json",
+            earned=9,
+            provenance={
+                "tenant_commit": "aaaaaaaaaaaa",
+                "tenant_tree": "7ee0a1b2c3d4",
+                "tenant_dirty": False,
+            },
+        )
+        assert main(["gate", "update", str(evaluation), "--commit", "bbbb"]) == 0
+        assert "provenance commit-mismatch" in capsys.readouterr().out
+        written = json.loads((tmp_path / "evidence-gates.json").read_text())
+        assert written["peaks"][0]["commit"] == "bbbb"
+        assert written["peaks"][0]["tree"] == ""
+
     def test_strict_provenance_refuses_a_peak_with_no_retreat_point(
         self, tmp_path, capsys, monkeypatch
     ):
