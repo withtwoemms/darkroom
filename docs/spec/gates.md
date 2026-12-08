@@ -83,7 +83,18 @@ Updating ratchets peaks from an evaluation; it never lowers one:
 - Scenarios absent from the evaluation keep their peaks untouched.
 
 Every new peak records the evaluation's `run_id` and
-`rubric_version`, the supplied `commit`, and the recording time.
+`rubric_version`, a `commit`, and the recording time.
+
+The `commit` is the one the caller supplies. With none supplied, an
+updater SHOULD take the commit the evaluation says its evidence was
+judged against (`provenance.tenant_commit`) rather than record none: it
+is the same value the operator would be retyping, and a retreat point
+asked of memory is a retreat point sometimes left blank. It MUST NOT be
+taken when `provenance.tenant_dirty` is true — the uncommitted work is
+part of what scored, so that commit describes the evidence no better
+than any other, and recording it would read as clean provenance and
+report nothing. A supplied `commit` always wins, and one that disagrees
+with the provenance still reports `commit-mismatch`.
 
 ## Provenance findings
 
@@ -94,6 +105,7 @@ recorded from it, and an updater SHOULD report it when it does:
 
 | Finding | Condition |
 |---------|-----------|
+| `no-retreat-point` | the peak would record no commit at all, from either source |
 | `no-provenance` | a commit is being recorded and the evaluation carries no provenance at all |
 | `commit-mismatch` | the evaluation was judged against a different commit than the one being recorded |
 | `dirty-tree` | the tenant had uncommitted changes when judged, so no commit describes the evidence |
@@ -111,6 +123,12 @@ discipline.
 The likeliest of these is an accident rather than an attack: scoring
 a manifest captured days ago and ratcheting a claim about code that
 has since changed.
+
+`no-retreat-point` is the odd one out, and was added later. Every other
+finding says a recorded commit is wrong about the evidence; this one
+says there is no commit to be wrong. A gate whose peak records none
+asserts a floor with no way back to the tree that cleared it, which is
+why the absence is reportable even though nothing is being contradicted.
 
 ## Versioning
 

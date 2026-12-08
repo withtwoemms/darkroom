@@ -12,6 +12,7 @@ from darkroom.gates import (
     has_regressions,
     loads_gates,
     provenance_findings,
+    retreat_point,
     update_gates,
 )
 from darkroom.model import EvidenceItem, RunManifest, ScenarioBundle
@@ -144,23 +145,82 @@ class TestProvenanceFindings:
 
     def test_a_dirty_tree_is_reported_without_a_commit_to_compare(self):
         stamped = self._stamped(tenant_dirty=True)
-        assert [f.kind for f in provenance_findings(stamped)] == ["dirty-tree"]
+        assert [f.kind for f in provenance_findings(stamped)] == [
+            "no-retreat-point",
+            "dirty-tree",
+        ]
 
     def test_a_rubric_version_the_judge_was_not_handed(self):
-        stamped = self._stamped(rubric_versions={"flow": "3"})
-        findings = provenance_findings(stamped)
+        stamped = self._stamped(tenant_commit="abc", rubric_versions={"flow": "3"})
+        findings = provenance_findings(stamped, commit="abc")
         assert [f.kind for f in findings] == ["rubric-version-mismatch"]
         assert "'3'" in findings[0].message
 
-    def test_an_unstamped_evaluation_claims_nothing(self):
-        """Evaluations written before schema 1.1 carry no provenance. That
-        is reportable only when a commit is being recorded from them —
-        otherwise there is no claim to contradict."""
+    def test_an_unstamped_evaluation_claims_nothing_about_a_commit(self):
+        """Evaluations written before schema 1.1 carry no provenance, so
+        there is no claim for a recorded commit to contradict. The peak
+        is still recorded either way, which is its own finding."""
         plain = _evaluation([("flow", 10, 10)])
-        assert provenance_findings(plain) == []
+        assert [f.kind for f in provenance_findings(plain)] == ["no-retreat-point"]
         assert [f.kind for f in provenance_findings(plain, commit="abc")] == [
             "no-provenance"
         ]
+
+    def test_a_peak_with_no_commit_is_reported(self):
+        """The case the guard was silent on: every other finding says a
+        recorded commit is wrong about the evidence, and this one says
+        there is no commit to be wrong. A gate whose peak records none
+        asserts a floor with nothing to retreat to, so --strict-provenance
+        has something to refuse."""
+        stamped = self._stamped(tenant_commit="abc", tenant_dirty=False)
+        assert [f.kind for f in provenance_findings(stamped)] == ["no-retreat-point"]
+        assert provenance_findings(stamped, commit="abc") == []
+
+
+class TestRetreatPoint:
+    """Which commit a peak records when the caller names none. The
+    evaluation was judged against a commit and says so; asking the
+    operator to retype it is how a gate ends up with none."""
+
+    def _stamped(self, **provenance) -> Evaluation:
+        evaluation = _evaluation([("flow", 10, 10)])
+        evaluation.provenance = provenance
+        return evaluation
+
+    def test_an_explicit_commit_wins(self):
+        stamped = self._stamped(tenant_commit="from_evidence")
+        assert retreat_point(stamped, "from_operator") == "from_operator"
+
+    def test_the_commit_the_evidence_was_judged_against_stands_in(self):
+        stamped = self._stamped(tenant_commit="from_evidence", tenant_dirty=False)
+        assert retreat_point(stamped) == "from_evidence"
+
+    def test_a_dirty_tree_yields_no_retreat_point(self):
+        """The uncommitted work is part of what scored, so the commit
+        describes the evidence no better than any other sha. Recording
+        nothing is reported; recording the sha would not be."""
+        stamped = self._stamped(tenant_commit="from_evidence", tenant_dirty=True)
+        assert retreat_point(stamped) == ""
+        assert "no-retreat-point" in [
+            f.kind for f in provenance_findings(stamped, retreat_point(stamped))
+        ]
+
+    def test_a_dirty_tree_does_not_override_an_explicit_commit(self):
+        stamped = self._stamped(tenant_commit="from_evidence", tenant_dirty=True)
+        assert retreat_point(stamped, "from_operator") == "from_operator"
+
+    def test_an_unstamped_evaluation_offers_nothing(self):
+        assert retreat_point(_evaluation([("flow", 10, 10)])) == ""
+
+    def test_a_ratcheted_peak_carries_it(self):
+        """End to end through the pure pair the command composes: the
+        peak written from an evaluation nobody typed a commit for still
+        names the commit that earned it."""
+        stamped = self._stamped(tenant_commit="deadbeef", tenant_dirty=False)
+        new_gates, _ = update_gates(
+            GateFile(), stamped, commit=retreat_point(stamped)
+        )
+        assert new_gates.peak_for("flow").commit == "deadbeef"
 
 
 class TestGatesRoundTrip:

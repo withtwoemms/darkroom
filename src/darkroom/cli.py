@@ -131,6 +131,7 @@ def _cmd_gate(args) -> int:
         dump_gates,
         has_regressions,
         provenance_findings,
+        retreat_point,
         update_gates,
     )
 
@@ -150,7 +151,11 @@ def _cmd_gate(args) -> int:
         print(f"{'FAILED' if regressed else 'ok'}: {len(findings)} scenario(s) checked")
         return 1 if regressed else 0
 
-    mismatches = provenance_findings(evaluation, commit=args.commit)
+    commit = retreat_point(evaluation, args.commit)
+    if commit and not args.commit:
+        print(f"retreat point: {commit[:12]} (from the evaluation's provenance)")
+
+    mismatches = provenance_findings(evaluation, commit=commit)
     for mismatch in mismatches:
         print(f"provenance {mismatch.kind}: {mismatch.message}")
     if mismatches and getattr(args, "strict_provenance", False):
@@ -160,7 +165,7 @@ def _cmd_gate(args) -> int:
         )
         return 2
 
-    new_gates, findings = update_gates(gates, evaluation, commit=args.commit)
+    new_gates, findings = update_gates(gates, evaluation, commit=commit)
     dump_gates(new_gates, gates_path)
     for finding in findings:
         print(f"{finding.kind} [{finding.scenario}]: {finding.message}")
@@ -1198,7 +1203,13 @@ def main(argv=None) -> int:
             help=f"gates file (default: {DEFAULT_GATES})",
         )
         if name == "update":
-            p.add_argument("--commit", default="", help="VCS ref achieving these scores")
+            p.add_argument(
+                "--commit", default="",
+                help=(
+                    "VCS ref achieving these scores (default: the commit the "
+                    "evaluation says its evidence was judged against)"
+                ),
+            )
             p.add_argument(
                 "--strict-provenance", action="store_true",
                 help=(
