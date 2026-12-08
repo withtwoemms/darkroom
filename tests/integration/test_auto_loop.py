@@ -136,6 +136,11 @@ def test_full_automated_convergence(tmp_path, capsys, monkeypatch):
     assert gates["peaks"][0]["scenario"] == "answer_flow"
     assert gates["peaks"][0]["score"] == 100.0
     assert gates["peaks"][0]["rubric_version"] == "1"
+    # the retreat point: hook mode stamps no provenance, so there is no
+    # tree to take and none is invented -- the checkpoint commit stands
+    # alone rather than beside a tree that might not be its own
+    assert gates["peaks"][0]["commit"]
+    assert gates["peaks"][0]["tree"] == ""
 
     # git carries the iteration trail
     log = subprocess.run(

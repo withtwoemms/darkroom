@@ -267,6 +267,7 @@ def assemble_dossier(
                     "recorded_at": p.recorded_at.isoformat(),
                     "rubric_version": p.rubric_version,
                     "commit": p.commit,
+                    "tree": p.tree,
                 }
                 for p in loaded.peaks
                 if scenario is None or p.scenario == scenario

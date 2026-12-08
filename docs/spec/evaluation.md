@@ -1,6 +1,6 @@
 # The Evaluation
 
-**Format:** JSON · **Schema version:** 1.1 · **File:** operator-side
+**Format:** JSON · **Schema version:** 1.2 · **File:** operator-side
 run state (never inside the tenant).
 
 ## Purpose
@@ -76,10 +76,13 @@ consumer must tolerate ones it does not recognize:
 | `rubric_sha256` | string | digest of the rubric text inlined into the prompt |
 | `rubric_versions` | object | feature id → the sealed rubric's `version` |
 | `tenant_commit` | string | the tenant's HEAD when judged |
+| `tenant_tree` | string | that HEAD's tree id (added in 1.2) — the content, which survives the rewrites the commit does not |
 | `tenant_dirty` | boolean | whether the tenant had uncommitted changes then |
 
 Why it exists: an evaluation is the authority behind a gate, and a
-gate is a claim about a commit. Without provenance nothing connects a
+gate is a claim about a commit, and the commit is the half the
+repository is least careful with — so the tree is recorded beside it.
+Without provenance nothing connects a
 score to the evidence, the criteria, or the code it describes — so
 scoring a stale manifest and ratcheting it, which is an accident
 anyone can have, is indistinguishable from an honest ratchet. The
@@ -142,6 +145,7 @@ it empty.
     "rubric_sha256": "40475c…",
     "rubric_versions": { "note-created": "2" },
     "tenant_commit": "9c1e2f4…",
+    "tenant_tree": "4b825dc…",
     "tenant_dirty": false
   },
   "summary": {

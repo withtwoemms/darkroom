@@ -132,6 +132,7 @@ def _cmd_gate(args) -> int:
         has_regressions,
         provenance_findings,
         retreat_point,
+        retreat_tree,
         update_gates,
     )
 
@@ -152,6 +153,7 @@ def _cmd_gate(args) -> int:
         return 1 if regressed else 0
 
     commit = retreat_point(evaluation, args.commit)
+    tree = retreat_tree(evaluation, commit)
     if commit and not args.commit:
         print(f"retreat point: {commit[:12]} (from the evaluation's provenance)")
 
@@ -165,7 +167,7 @@ def _cmd_gate(args) -> int:
         )
         return 2
 
-    new_gates, findings = update_gates(gates, evaluation, commit=commit)
+    new_gates, findings = update_gates(gates, evaluation, commit=commit, tree=tree)
     dump_gates(new_gates, gates_path)
     for finding in findings:
         print(f"{finding.kind} [{finding.scenario}]: {finding.message}")
@@ -633,15 +635,22 @@ def _cmd_auto(args) -> int:
         return 2
 
     if result.converged and judge.last_evaluation is not None:
-        from darkroom.gates import dump_gates, update_gates
+        from darkroom.gates import dump_gates, retreat_tree, update_gates
         from darkroom.homedir import gates_file
 
         gates_path = gates_file(adapter)
         gates_path.parent.mkdir(parents=True, exist_ok=True)
         gates = _load_gates_or_empty(gates_path)
+        # The checkpoint is the commit the loop made; the provenance names
+        # the commit the judge scored. They are the same commit in the
+        # ordinary case, and `retreat_tree` records a tree only when they
+        # are -- a tree paired with a commit it does not belong to would
+        # describe two states and read as one.
+        checkpoint = result.iterations[-1].checkpoint
         new_gates, _ = update_gates(
             gates, judge.last_evaluation,
-            commit=result.iterations[-1].checkpoint,
+            commit=checkpoint,
+            tree=retreat_tree(judge.last_evaluation, checkpoint),
         )
         dump_gates(new_gates, gates_path)
         print(f"gates updated: {gates_path}")

@@ -13,6 +13,7 @@ from darkroom.gates import (
     loads_gates,
     provenance_findings,
     retreat_point,
+    retreat_tree,
     update_gates,
 )
 from darkroom.model import EvidenceItem, RunManifest, ScenarioBundle
@@ -52,6 +53,7 @@ def _peak(scenario, score, rubric_version="1") -> PeakRecord:
         recorded_at=datetime(2026, 9, 18),
         rubric_version=rubric_version,
         commit="abc1234",
+        tree="7ee1234",
     )
 
 
@@ -212,18 +214,74 @@ class TestRetreatPoint:
     def test_an_unstamped_evaluation_offers_nothing(self):
         assert retreat_point(_evaluation([("flow", 10, 10)])) == ""
 
+    def test_the_tree_comes_from_the_evidence_too(self):
+        stamped = self._stamped(
+            tenant_commit="c0ffee", tenant_tree="7ee", tenant_dirty=False
+        )
+        assert retreat_tree(stamped, "c0ffee") == "7ee"
+        assert retreat_tree(stamped, "c0ffee", tree="explicit") == "explicit"
+
+    def test_a_dirty_tree_yields_no_tree_either(self):
+        stamped = self._stamped(
+            tenant_commit="c0ffee", tenant_tree="7ee", tenant_dirty=True
+        )
+        assert retreat_tree(stamped, "c0ffee") == ""
+
+    def test_a_tree_is_never_paired_with_a_commit_it_does_not_belong_to(self):
+        """The whole point of the field is that the pair describes one
+        state. An operator naming a different commit than the evidence
+        was judged against gets no tree rather than the judged commit's
+        -- which would read as a clean pair and be a lie about both."""
+        stamped = self._stamped(
+            tenant_commit="c0ffee", tenant_tree="7ee", tenant_dirty=False
+        )
+        assert retreat_tree(stamped, "something_else") == ""
+        assert retreat_tree(stamped, "") == "7ee", (
+            "with no commit named, the evidence's own pair stands"
+        )
+
+    def test_an_evaluation_from_before_the_tree_existed_offers_none(self):
+        """Every provenance stamped before this release has a
+        `tenant_commit` and no `tenant_tree`. The commit still resolves;
+        the tree is simply absent, which is what an older peak looks
+        like."""
+        stamped = self._stamped(tenant_commit="c0ffee", tenant_dirty=False)
+        assert retreat_point(stamped) == "c0ffee"
+        assert retreat_tree(stamped, "c0ffee") == ""
+
     def test_a_ratcheted_peak_carries_it(self):
         """End to end through the pure pair the command composes: the
         peak written from an evaluation nobody typed a commit for still
         names the commit that earned it."""
-        stamped = self._stamped(tenant_commit="deadbeef", tenant_dirty=False)
-        new_gates, _ = update_gates(
-            GateFile(), stamped, commit=retreat_point(stamped)
+        stamped = self._stamped(
+            tenant_commit="deadbeef", tenant_tree="7ee", tenant_dirty=False
         )
-        assert new_gates.peak_for("flow").commit == "deadbeef"
+        new_gates, _ = update_gates(
+            GateFile(),
+            stamped,
+            commit=retreat_point(stamped),
+            tree=retreat_tree(stamped, retreat_point(stamped)),
+        )
+        peak = new_gates.peak_for("flow")
+        assert peak.commit == "deadbeef"
+        assert peak.tree == "7ee"
 
 
 class TestGatesRoundTrip:
+    def test_a_file_written_before_the_tree_existed_still_loads(self):
+        """Gates 1.0 files have no `tree`. Loading one is not a migration
+        and must not be a failure: the peak keeps its score and its
+        commit, and the tree is absent until the next ratchet."""
+        one_oh = (
+            '{"schema_version": "1.0", "project": "relay", "peaks": ['
+            '{"scenario": "flow", "score": 88.5, "run_id": "r",'
+            ' "recorded_at": "2026-09-18T00:00:00", "rubric_version": "1",'
+            ' "commit": "abc1234"}]}'
+        )
+        peak = loads_gates(one_oh).peak_for("flow")
+        assert peak.commit == "abc1234"
+        assert peak.tree == ""
+
     def test_dumps_loads(self):
         gates = GateFile(project="bookbinder", peaks=[_peak("flow", 88.5)])
         loaded = loads_gates(dumps_gates(gates))
@@ -232,6 +290,7 @@ class TestGatesRoundTrip:
         assert peak.score == 88.5
         assert peak.rubric_version == "1"
         assert peak.commit == "abc1234"
+        assert peak.tree == "7ee1234"
 
 
 class TestRunDiff:

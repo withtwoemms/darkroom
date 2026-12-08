@@ -58,11 +58,20 @@ never fill the gap with something plausible.
    Consult the project's own record (memory, tickets, docs) for where
    these are kept; if the project keeps none, say that.
 
-4. **Queue** — from the command: the ticket queue in priority order,
+4. **Retreat points** — from the command's `retreat`: a gate names the
+   commit that cleared it, and squash merges and reworded checkpoints
+   routinely leave that commit in no branch. Report `unreachable`,
+   `gone` and `unrecorded` gates by name, say that `gc.pruneExpire` is
+   the deadline, and name the repair (a tag on each). `content-held` is
+   not a warning — the content is on a ref, so the retreat point moved
+   rather than went. `unknown` means the tenant is not a repository, not
+   that anything is lost; say so rather than counting it as a risk.
+
+5. **Queue** — from the command: the ticket queue in priority order,
    then what is waiting on the user (rulings, pushes, manual
    walkthroughs), stated as items they can act on.
 
-5. **Metered equivalent** — from the command: the metered figure for
+6. **Metered equivalent** — from the command: the metered figure for
    the campaigns in this report and the project total, judge and
    builder separately, *with how the agents are billed* (the bundle's
    `metering`). The CLI's `cost_usd` is the API list price of the
