@@ -35,6 +35,12 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path == "/whoami":
             cookie = self.headers.get("Cookie", "")
             self._respond(200, json.dumps({"cookie": cookie}).encode())
+        elif self.path == "/notes":
+            self._respond(200, json.dumps([{"id": "note-1"}]).encode())
+        elif self.path == "/refused":
+            self._respond(400, json.dumps({"code": "NOTE102"}).encode())
+        elif self.path == "/empty":
+            self._respond(200, b"")
         else:
             self._respond(404, b"")
 
@@ -154,3 +160,70 @@ class TestBrowserSession:
         }
         _, failure = _run_http_step(step, Context(), capture, None)
         assert failure is None
+
+
+class TestExpectationsAreAnsweredBeforeSaves:
+    """#137: a refused request reported as a bad JSONPath, because `save`
+    resolved before `expect`. The author wrote the expectation down to be
+    told about it."""
+
+    def test_a_refusal_reports_the_status_not_the_path(self, capture, server_url):
+        step = {
+            "name": "file_a_note",
+            "url": f"{server_url}/refused",
+            "expect": {"status": 201},
+            "save": {"note_id": "$.[0].id"},
+        }
+        _, failure = _run_http_step(step, Context(), capture, None)
+        assert "201" in failure and "400" in failure
+        assert "$.[0].id" not in failure
+
+    def test_a_refusal_leaves_nothing_saved(self, capture, server_url):
+        step = {
+            "name": "file_a_note",
+            "url": f"{server_url}/refused",
+            "expect": {"status": 201},
+            "save": {"note_id": "$.code"},
+        }
+        ctx = Context()
+        _, failure = _run_http_step(step, ctx, capture, None)
+        assert failure is not None
+        assert "note_id" not in ctx.values
+
+    def test_a_bodyless_refusal_is_not_a_non_json_response_error(
+        self, capture, server_url
+    ):
+        """The shape #139 ran into: a save against a response that has no
+        body at all raised before the status it declared was ever read."""
+        step = {
+            "name": "ask_what_is_allowed",
+            "url": f"{server_url}/empty",
+            "expect": {"status": 201},
+            "save": {"note_id": "$.id"},
+        }
+        _, failure = _run_http_step(step, Context(), capture, None)
+        assert "201" in failure and "200" in failure
+
+    def test_a_met_expectation_still_saves(self, capture, server_url):
+        step = {
+            "name": "file_a_note",
+            "url": f"{server_url}/notes",
+            "expect": {"status": 200},
+            "save": {"note_id": "$.[0].id"},
+        }
+        ctx = Context()
+        _, failure = _run_http_step(step, ctx, capture, None)
+        assert failure is None
+        assert ctx.values["note_id"] == "note-1"
+
+    def test_a_bad_path_against_a_wanted_response_still_raises(
+        self, capture, server_url
+    ):
+        step = {
+            "name": "file_a_note",
+            "url": f"{server_url}/notes",
+            "expect": {"status": 200},
+            "save": {"note_id": "$.[0].archived_at"},
+        }
+        with pytest.raises(DriveError, match="not found in response body"):
+            _run_http_step(step, Context(), capture, None)
