@@ -131,6 +131,58 @@ class TestGateCommands:
         )
         assert "gates written" in capsys.readouterr().out
 
+    def test_the_retreat_point_comes_from_the_evidence_unasked(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The operator typed no commit, and the peak still names the one
+        the evidence was judged against. Typing it was the step that got
+        skipped, and a peak with no commit is a floor with nothing to
+        retreat to."""
+        monkeypatch.chdir(tmp_path)
+        evaluation = _write_evaluation(
+            tmp_path / "eval.json",
+            earned=9,
+            provenance={"tenant_commit": "45939720b304", "tenant_dirty": False},
+        )
+        assert main(["gate", "update", str(evaluation)]) == 0
+        out = capsys.readouterr().out
+        assert "retreat point: 45939720b304" in out
+        assert "no-retreat-point" not in out
+        written = json.loads((tmp_path / "evidence-gates.json").read_text())
+        assert written["peaks"][0]["commit"] == "45939720b304"
+
+    def test_strict_provenance_refuses_a_peak_with_no_retreat_point(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Nothing to take from, nothing typed: the case the guard used to
+        pass silently, because every check it had was about a commit being
+        wrong rather than absent."""
+        monkeypatch.chdir(tmp_path)
+        evaluation = _write_evaluation(tmp_path / "eval.json", earned=9)
+        assert main(["gate", "update", str(evaluation), "--strict-provenance"]) == 2
+        out = capsys.readouterr().out
+        assert "provenance no-retreat-point" in out and "REFUSED" in out
+        assert not (tmp_path / "evidence-gates.json").exists()
+
+    def test_a_dirty_tree_is_not_adopted_as_a_retreat_point(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """The uncommitted work is part of what scored, so the commit it
+        sat on does not describe the evidence. Recording it would read as
+        a clean provenance and report nothing."""
+        monkeypatch.chdir(tmp_path)
+        evaluation = _write_evaluation(
+            tmp_path / "eval.json",
+            earned=9,
+            provenance={"tenant_commit": "abc", "tenant_dirty": True},
+        )
+        assert main(["gate", "update", str(evaluation)]) == 0
+        out = capsys.readouterr().out
+        assert "provenance no-retreat-point" in out
+        assert "provenance dirty-tree" in out
+        written = json.loads((tmp_path / "evidence-gates.json").read_text())
+        assert written["peaks"][0]["commit"] == ""
+
 
 class TestDiffCommand:
     def _write_manifest(self, run_dir: Path, steps) -> Path:
