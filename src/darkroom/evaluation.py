@@ -29,10 +29,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_EVALUATION_SCHEMA_VERSION = "1.1"
+CURRENT_EVALUATION_SCHEMA_VERSION = "1.2"
 
 # Provenance keys darkroom stamps. Consumers must tolerate absence (every
-# evaluation written before 1.1 has none) and unrecognized keys.
+# evaluation written before 1.1 has none) and unrecognized keys. 1.2 adds
+# `tenant_tree`: the commit a gate records is rewritten by squash merges
+# and reworded checkpoints, and the tree id is the half that is not.
 ORIGIN_LOOP = "loop"
 ORIGIN_ON_DEMAND = "on-demand"
 

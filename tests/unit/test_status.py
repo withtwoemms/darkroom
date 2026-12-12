@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -332,14 +333,135 @@ class TestTheExamsOwnHistory:
         assert "versioned, nothing outstanding" in text
 
 
+class TestRetreatPointsAreReported:
+    """A gate names the commit that cleared it, and the repository is
+    under no obligation to keep it. For all of 0.26 nothing looked, so a
+    scenario sat at 100 against a commit in no branch and `gate check`
+    passed on it every time (#170)."""
+
+    def _repo(self, root: Path) -> None:
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["config", "user.email", "t@example.com"],
+            ["config", "user.name", "t"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(["git", "-C", str(root), *args], check=True)
+
+    def _commit(self, root: Path, content: str, message: str) -> str:
+        (root / "app.py").write_text(content)
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(root), "commit", "-q", "-m", message], check=True
+        )
+        return subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    def _gates(self, root: Path, commit: str, tree: str = "") -> None:
+        (root / "evidence-gates.json").write_text(json.dumps({
+            "schema_version": "1.1",
+            "project": "press",
+            "peaks": [{
+                "scenario": "gate_closes", "score": 100.0, "run_id": "r0",
+                "recorded_at": "2026-09-28T15:05:30", "rubric_version": "2",
+                "commit": commit, "tree": tree,
+            }],
+        }))
+
+    def test_a_tenant_without_a_repository_is_unknown_not_lost(self, project):
+        """The fixture's tenant is not a repository, and reporting its
+        retreat points lost would send an operator looking for something
+        that was never there."""
+        adapter, state = project
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["retreat"]["counts"] == {"unknown": 1}
+        assert bundle["retreat"]["at_risk"] == []
+        text = dumps_status_markdown(bundle)
+        assert "warning:" in text and "no way back" not in text
+        assert "git did not answer" in text
+
+    def test_a_held_retreat_point_says_so_quietly(self, project):
+        adapter, state = project
+        self._repo(adapter.root)
+        commit = self._commit(adapter.root, "x = 1", "the behavior")
+        self._gates(adapter.root, commit)
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["retreat"]["counts"] == {"held": 1}
+        text = dumps_status_markdown(bundle)
+        assert "every retreat point still reachable" in text
+        assert "no way back" not in text
+
+    def test_an_orphaned_retreat_point_is_named_and_warned_about(self, project):
+        """The field case: a checkpoint reworded before the push, and the
+        gate had already written the pre-reword sha down."""
+        adapter, state = project
+        self._repo(adapter.root)
+        commit = self._commit(adapter.root, "x = 1", "auto: iteration 1 (90.0%)")
+        (adapter.root / "app.py").write_text("x = 2")
+        subprocess.run(["git", "-C", str(adapter.root), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(adapter.root), "commit", "-q", "--amend",
+             "-m", "names the behavior"],
+            check=True,
+        )
+        self._gates(adapter.root, commit)
+
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["retreat"]["counts"] == {"unreachable": 1}
+        assert bundle["retreat"]["at_risk"] == [
+            {"scenario": "gate_closes", "state": "unreachable", "commit": commit}
+        ]
+        text = dumps_status_markdown(bundle)
+        assert "warning: 1 gate(s) assert a floor with no way back" in text
+        assert f"- gate_closes: unreachable ({commit[:12]})" in text
+        assert "gc.pruneExpire is the clock" in text
+
+    def test_a_recorded_tree_turns_a_loss_into_a_move(self, project):
+        """The same rewrite, with the tree recorded: the content is on a
+        ref, so the news is that the retreat point moved rather than that
+        it is gone -- and that is not a warning."""
+        adapter, state = project
+        self._repo(adapter.root)
+        commit = self._commit(adapter.root, "x = 1", "auto: iteration 1 (90.0%)")
+        tree = subprocess.run(
+            ["git", "-C", str(adapter.root), "rev-parse", "HEAD^{tree}"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        subprocess.run(
+            ["git", "-C", str(adapter.root), "commit", "-q", "--amend",
+             "-m", "names the behavior"],
+            check=True,
+        )
+        self._gates(adapter.root, commit, tree)
+
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["retreat"]["counts"] == {"content-held": 1}
+        assert bundle["retreat"]["at_risk"] == []
+        text = dumps_status_markdown(bundle)
+        assert "no way back" not in text
+        assert "a ref still carries the content" in text
+
+    def test_a_peak_with_no_commit_at_all_is_at_risk(self, project):
+        adapter, state = project
+        self._repo(adapter.root)
+        self._commit(adapter.root, "x = 1", "the behavior")
+        self._gates(adapter.root, "")
+        bundle = assemble_status(adapter, state, now=NOW)
+        assert bundle["retreat"]["counts"] == {"unrecorded": 1}
+        text = dumps_status_markdown(bundle)
+        assert "- gate_closes: unrecorded (no commit recorded)" in text
+
+
 class TestReport:
     def test_shape_is_fixed(self, project):
         adapter, state = project
         text = dumps_status_markdown(assemble_status(adapter, state, now=NOW))
         headings = [line for line in text.splitlines() if line.startswith("## ")]
         assert headings == [
-            "## convergence", "## last run", "## exam", "## blocker", "## queue",
-            "## metered equivalent",
+            "## convergence", "## last run", "## exam", "## retreat points",
+            "## blocker", "## queue", "## metered equivalent",
         ]
         assert "3 campaign(s): 1 converged · 1 running · 1 exhausted" in text
         assert "| gate_closes | converged | 2 | 0 → 100 | 100 | 100 | $1.00 |" in text
