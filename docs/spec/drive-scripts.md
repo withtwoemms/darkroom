@@ -1,6 +1,6 @@
 # Drive Scripts
 
-**Format:** TOML · **Schema version:** 1.11 · **File:** the exposure of a
+**Format:** TOML · **Schema version:** 1.12 · **File:** the exposure of a
 [proof](proofs.md), `proofs/<scenario>/exposure.toml`.
 
 > **The standalone `.drive.toml` file is retired since darkroom 0.21.**
@@ -65,6 +65,7 @@ is captured as `http_transcript` evidence.
 | `follow_redirects` *(1.5)* | bool (default `true`) | when `false`, a 3xx is the response the step records — its status and `Location` header — rather than what following it led to; the transcript's `request.follow_redirects` records the choice |
 | `session` *(1.5)* | `"browser"` | send the scenario's browser-session cookies for this URL (an explicit `Cookie` header wins), so the request acts as whoever the browser signed in; the scenario then gets a browser session even without browser steps |
 | `save` | table var → path | extract values from the JSON response body: paths use `$.field.sub` form; a segment may index an array, `$.items[0].id` or `$.receipts[-1].who` *(1.7)* |
+| `save_headers` *(1.12)* | table var → header name | take a response header's value, addressed by name (case-insensitive); a redacted header or one the response does not carry is refused |
 | `expect` | table (interpolated) | expectations (below) |
 
 `session = "browser"` is one-way: the browser's cookies reach the
@@ -269,6 +270,8 @@ An `expect` table may check:
 | `max_lines` *(1.10)* | browser steps | a matching element's rendered text occupies no more than `lines` line boxes |
 | `body_lacks` *(1.11)* | http, command, browser steps | the substring is **not** in the response body, stdout, or live page content |
 | `selector_absent` *(1.11)* | browser steps | the selector matches no element in the DOM |
+| `headers` *(1.12)* | http | each named response header equals the given value exactly; names match case-insensitively |
+| `headers_contain` *(1.12)* | http | each named response header contains the given substring — the form a list-valued header wants |
 
 ### Geometric expectations *(since 1.9)*
 
@@ -525,6 +528,81 @@ and `[data-name]` somewhere. A value narrowed to a state collapses onto
 its attribute (see `.surfaces`), so the match is against the same
 publication the positive form would use.
 
+### Asserting response headers *(since 1.12)*
+
+An `http` transcript records the full exchange, headers included, and
+until 1.12 nothing could assert one. `location_contains` was the only
+header-aware key and it was hard-wired to `Location`, so every behavior
+whose decision lives in a header was unwitnessable: CORS
+(`Access-Control-Allow-*`, `Vary`), caching (`Cache-Control`, `ETag`,
+`Last-Modified`), auth challenges (`WWW-Authenticate`), rate limiting
+(`Retry-After`), and content negotiation (`Content-Type`).
+
+What that cost, measured: a scenario whose whole subject was a CORS
+preflight had only the status code left to gate on, and a preflight's
+status is an implementation detail — Starlette's `CORSMiddleware`
+answers 200, and Fetch accepts that exactly as happily as a 204.
+Pinning 204 sent the builder to subclass `CORSMiddleware` for the sole
+purpose of changing the number, and it spent two iterations there, on a
+gate that said nothing about whether a browser would send the request.
+
+```toml
+expect = { status_in = [200, 204], headers = { "access-control-allow-origin" = "https://relay.example" } }
+expect = { headers_contain = { "access-control-allow-methods" = "POST" } }
+```
+
+Two forms, because a header value is sometimes one thing and sometimes
+a list. `headers` compares the whole value; `headers_contain` asks about
+a substring, which is how a list-valued header is usually interrogated —
+`Access-Control-Allow-Methods: GET, POST` is answered one element at a
+time. Names match case-insensitively in both, since case-insensitivity
+is the only thing HTTP guarantees about a header name, and an exam that
+depended on the casing a particular server chose would be asserting a
+property of that server.
+
+The witness carries each name's value and whether the claim held, so a
+header assertion is a value-witness rather than a green step name — a
+judge reading the record sees what the header said. The names asked
+about all reach the witness even when the first one fails.
+
+**Envelope claims belong to `http` and nothing else.** A `command`
+step's stdout is not a response, and a browser step records the page
+rather than the exchange that delivered it, so a navigation's headers
+are never captured. Both are refused at the step and reported
+statically by `darkroom audit` as `headers-off-response`.
+
+**A redacted header cannot be asserted or saved.** `authorization`,
+`cookie`, `set-cookie`, `proxy-authorization` and `x-api-key` are
+replaced with `[REDACTED]` when the transcript is written, because
+transcripts are read by judges, galleries and people, and a credential
+must never develop into evidence. A claim about one of those would
+therefore be a claim about the redaction, so it is refused by name
+rather than compared — and `audit` reports it as `header-redacted`
+before a run is spent. The consequence worth stating plainly: an exam
+can prove a session works and **cannot** prove its cookie is
+`HttpOnly`. Assert what the header causes instead — the request it lets
+through, or the one it does not.
+
+`save_headers` addresses the envelope by header name rather than by a
+`$.` path. `$.` means the response body everywhere in this document, and
+a root that sometimes meant the body and sometimes the envelope would be
+the one piece of syntax an author could not read off the page. A saved
+header lands in the same namespace a `save` writes to, so `{note_etag}`
+interpolates and the existing `assert` step compares it:
+
+```toml
+[[step]]
+name = "read_a_note"
+kind = "http"
+url = "{base_url}/notes/{note_id}"
+expect = { status = 200 }
+save_headers = { note_etag = "etag" }
+```
+
+Both tables sit behind the expectation gate: a step whose `expect` fails
+extracts nothing, headers included, and a later step that interpolates
+the unsaved value is skipped naming the step that owed it.
+
 ### Expectation witnesses *(since 1.4)*
 
 Every step carrying an `expect` table also records what it checked
@@ -601,7 +679,7 @@ browser step kinds and three browser expectation keys; `1.2` added
 the `record` flag; `1.3` added the `[browser]` session table
 (viewport, webauthn), literal-brace escapes, and bounded waiting
 (~5s) on all page-settling browser expectations (`title_contains`,
-`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — `1.11` added the two absence expectations (`body_lacks`, `selector_absent`), which do not wait and are refused on a browser step that has nothing to settle the page; each additive, per the shared
+`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — `1.11` added the two absence expectations (`body_lacks`, `selector_absent`), which do not wait and are refused on a browser step that has nothing to settle the page; `1.12` added the two header expectations (`headers`, `headers_contain`) and `save_headers`, which read an `http` step's response envelope — case-insensitive by name, refused on any other step kind and on a redacted header; each additive, per the shared
 policy, so every earlier script remains valid. New step
 kinds, fields, or expectation keys arrive as minor bumps; consumers
 (engines) MUST refuse unknown step kinds loudly rather than skip
@@ -647,6 +725,15 @@ expect = { status = 200, body_contains = "first" }
   evidence, and an engine that cannot take it MUST record that and carry
   on. It MUST be bounded (a fixed selector set, a capped element count)
   so that recording it costs the same on any page.
+- Engines MUST refuse a header expectation or a `save_headers` table
+  *(1.12)* on a step that has no response envelope, and MUST NOT skip
+  it, for the same reason geometry is refused. Header names MUST be
+  matched case-insensitively.
+- Engines MUST NOT assert or save a redacted header *(1.12)*. The
+  transcript carries `[REDACTED]` in its place, so a comparison would
+  be against the placeholder rather than the header, and a saved value
+  would carry the credential into every later step that interpolates it
+  — and into that step's own evidence, undoing the redaction.
 - Private keys generated by `keygen` MUST NOT be written to evidence,
   logs, or the context's exported values. The push stub's private half
   is the stated exception — it is exported as `{push.private}` so the

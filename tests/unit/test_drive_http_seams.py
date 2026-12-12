@@ -41,8 +41,27 @@ class _Handler(BaseHTTPRequestHandler):
             self._respond(400, json.dumps({"code": "NOTE102"}).encode())
         elif self.path == "/empty":
             self._respond(200, b"")
+        elif self.path == "/cached":
+            self._respond(
+                200,
+                b"a note",
+                {"ETag": '"n-7"', "Cache-Control": "max-age=600"},
+            )
+        elif self.path == "/signed-in":
+            self._respond(200, b"welcome", {"Set-Cookie": "sid=secret; HttpOnly"})
         else:
             self._respond(404, b"")
+
+    def do_OPTIONS(self):
+        self._respond(
+            204,
+            b"",
+            {
+                "Access-Control-Allow-Origin": "https://relay.example",
+                "Access-Control-Allow-Methods": "GET, POST",
+                "Access-Control-Allow-Headers": "content-type",
+            },
+        )
 
 
 @pytest.fixture(scope="module")
@@ -227,3 +246,92 @@ class TestExpectationsAreAnsweredBeforeSaves:
         }
         with pytest.raises(DriveError, match="not found in response body"):
             _run_http_step(step, Context(), capture, None)
+
+
+class TestHeaderClaimsThroughTheStep:
+    """#139 end to end: the claim a CORS preflight is actually about, and
+    an envelope value a later step can use."""
+
+    def test_the_preflight_claim_holds_against_a_real_response(
+        self, capture, server_url
+    ):
+        """Before this, the only gateable thing was the status -- and 204
+        is an implementation detail a builder spent two iterations
+        producing, for a gate that said nothing about whether a browser
+        would send the request."""
+        step = {
+            "name": "permission_names_the_storefront",
+            "url": f"{server_url}/anything",
+            "method": "OPTIONS",
+            "expect": {
+                "status_in": [200, 204],
+                "headers": {
+                    "access-control-allow-origin": "https://relay.example"
+                },
+                "headers_contain": {"access-control-allow-methods": "POST"},
+            },
+        }
+        _, failure = _run_http_step(step, Context(), capture, None)
+        assert failure is None
+
+    def test_a_wildcard_origin_is_caught(self, capture, server_url):
+        step = {
+            "name": "permission_names_the_storefront",
+            "url": f"{server_url}/anything",
+            "method": "OPTIONS",
+            "expect": {"headers": {"access-control-allow-origin": "*"}},
+        }
+        _, failure = _run_http_step(step, Context(), capture, None)
+        assert "https://relay.example" in failure
+
+    def test_a_header_reaches_a_later_step(self, capture, server_url):
+        step = {
+            "name": "read_a_note",
+            "url": f"{server_url}/cached",
+            "expect": {"status": 200},
+            "save_headers": {"note_etag": "etag"},
+        }
+        ctx = Context()
+        _, failure = _run_http_step(step, ctx, capture, None)
+        assert failure is None
+        assert ctx.values["note_etag"] == '"n-7"'
+
+    def test_a_failed_expectation_saves_no_header_either(self, capture, server_url):
+        """The #137 ordering holds for the envelope table too."""
+        step = {
+            "name": "read_a_note",
+            "url": f"{server_url}/cached",
+            "expect": {"status": 404},
+            "save_headers": {"note_etag": "etag"},
+        }
+        ctx = Context()
+        _, failure = _run_http_step(step, ctx, capture, None)
+        assert failure is not None
+        assert "note_etag" not in ctx.values
+
+    def test_an_absent_header_names_itself(self, capture, server_url):
+        step = {
+            "name": "read_a_note",
+            "url": f"{server_url}/notes",
+            "expect": {"status": 200},
+            "save_headers": {"note_etag": "etag"},
+        }
+        with pytest.raises(DriveError, match="carries no 'etag' header"):
+            _run_http_step(step, Context(), capture, None)
+
+    def test_a_credential_is_never_carried_into_a_later_step(
+        self, capture, server_url
+    ):
+        """A saved value is interpolated into later commands, which are
+        themselves captured as evidence -- so saving a redacted header
+        would reintroduce the credential the transcript took out."""
+        step = {
+            "name": "sign_in",
+            "url": f"{server_url}/signed-in",
+            "expect": {"status": 200},
+            "save_headers": {"session": "set-cookie"},
+        }
+        ctx = Context()
+        with pytest.raises(DriveError, match="redacted in every transcript"):
+            _run_http_step(step, ctx, capture, None)
+        assert "session" not in ctx.values
