@@ -159,6 +159,24 @@ expect = { selector_visible = "#notes", selector_absent = '#notes li[data-note-a
         assert "#notes" in touched
         assert '#notes li[data-note-author="nobody"]' in touched
 
+    def test_a_selector_a_save_reads_is_touched_too(self):
+        # #176: the claim a page save feeds is only meaningful if the build
+        # publishes the element it reads, and moving the read into a command
+        # step is exactly how that selector used to escape this cross-check
+        read = """
+[[step]]
+name = "read_both_rows"
+kind = "screenshot"
+expect = { selector_visible = "#notes" }
+save = { row_a = "#notes li[data-row='1'] >> attr:data-note" }
+"""
+        touched = [str(s) for s in touched_surfaces(tomllib.loads(EXPOSURE + read))]
+        assert "#notes li[data-row='1']" in touched
+
+    def test_a_body_path_is_not_a_selector(self):
+        saved = {"step": [{"name": "file", "save": {"note_id": "$.[0].id"}}]}
+        assert touched_surfaces(saved) == []
+
 
 class TestCrossCheck:
     def test_matching_exposure_is_clean(self):

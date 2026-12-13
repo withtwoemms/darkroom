@@ -269,6 +269,15 @@ def touched_surfaces(script: dict) -> list[Surface]:
         absent = expect.get("selector_absent")
         if absent:
             _add(selector(absent))
+        # A browser ``save`` addresses the page by selector too, and that
+        # selector is as load-bearing as a click's: the claim it feeds is
+        # only meaningful if the build publishes the element it reads. The
+        # address form tells them apart without this file having to know
+        # the step kinds -- an http save's ``$.`` path never carries ``>>``.
+        for address in (step.get("save") or {}).values():
+            read_from = str(address).rpartition(">>")[0].strip()
+            if read_from:
+                _add(selector(read_from))
     return seen
 
 

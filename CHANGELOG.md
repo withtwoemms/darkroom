@@ -119,6 +119,69 @@ and it is its own decision rather than a detail of this one.
 the spec index said **1.10** while the document itself said 1.11; the
 index is corrected.
 
+**A browser step can save a value off the page, so a claim can compare
+two rendered things.** `save` reached one thing — an `http` step's JSON
+response body. A browser step logged what its `expect` checked but could
+not place a value anywhere, so a claim about what a page actually
+rendered had to know the expected value in advance and spell it into the
+exposure.
+
+That ruled out the *relational* claim, where what matters is how two
+rendered things compare to each other rather than what either of them
+equals: a page lists one row per note, two notes filed in the same
+archive render identical rows, and the claim is that the two rows do not
+read as the same note. It names no value — the build is free to
+distinguish them by title, by token, by when they were filed, and the
+exam must not care which. Siblings the gap covered: two figures that
+must agree, one timestamp later than another, a count matching what a
+list shows.
+
+`save = { row_a = "#notes li:nth-child(1) >> attr:data-note" }` on any
+browser step reads the page into the namespace an `http` save writes to,
+where the existing `assert` compares it: `that = "{row_a} != {row_b}"`.
+Three reads — `>> text` (the element's text, whitespace collapsed the
+way a reader sees it rather than the way the markup is indented),
+`>> attr:<name>`, and `>> count` — and the read is always named rather
+than defaulted to text, because an element's text and its `data-`
+attribute are different values that look alike on a rendered page and a
+claim that silently read the wrong one of the two would be a gate nobody
+thinks to doubt.
+
+What a `save` reads follows from the kind of step it sits on: an `http`
+step has a JSON body and addresses it with `$.`, a browser step has a
+rendered page and addresses it with a selector. Each form on the other
+kind of step is refused, statically as `page-save-off-browser`. They
+coexist rather than unify for the reason `save_headers` is its own table
+— a root meaning the body in one place and the page in another would be
+the one piece of syntax an author could not read off the page — while
+the namespace they write to is shared, which is the point: `assert`
+compares a figure read off a page with one taken out of a response
+without knowing which was which. A `text` or `attr` read waits for its
+element and is refused when none arrives or when the attribute is
+missing; reading an absent thing as `""` would make a comparison against
+another absent thing hold, which is the vacuous pass the feature exists
+to avoid. A `>> count` does not wait, for the same reason the absence
+forms do not, so a counted save with nothing to settle the page is
+refused as an absence-only step is, and reported as
+`count-without-settle`.
+
+The working alternative was a `command` step that fetched the page and
+parsed it. It works — and `audit` cannot see the claim, the `.surfaces`
+cross-check cannot see the selectors inside it, and the witness becomes
+a transcript whose meaning lives in a shell fragment; the same shape the
+absence workaround was retired for. A selector a `save` reads is now a
+touched surface, cross-checked exactly as a click's is, and the saved
+values are their own `<step>.saved` log record carrying each variable's
+selector, read and value.
+
+What this does not add is any new comparison. `assert` still reads `==`
+and `!=` over strings, which is what a relational claim needs; ordering
+and arithmetic — one timestamp later than another, a total equal to the
+sum of its parts — are a decision about typed comparison, and that is
+its own.
+
+`docs/spec/drive-scripts.md` goes to **1.13**, additively.
+
 **A gate records the content it was cleared on, not only the commit, and
 `status` says which retreat points are still reachable.** A peak names
 the commit that achieved it so there is somewhere to retreat to, and the
@@ -203,7 +266,8 @@ which is the strongest reason to say something and was the only case
 that said nothing. Found in a tenant's gates, where one scenario had
 carried a score of 100 and an empty retreat point since the day it
 converged, and `gate check` had been passing on it ever since.
-`docs/spec/gates.md` stays at **1.0** — no field changed.
+No field changed for this one; the schema's move to **1.1** is the
+retreat-point tree's, above.
 
 ## [0.26.0] - 2026-12-06
 

@@ -45,7 +45,22 @@ build exposes.
 3. **Every witness leaves a record.** Cite an `assert`, an `http` or
    `command` step, a `screenshot`, or any step with an `expect` table.
    A bare `goto`/`click`/`fill` gates the run but gives the judge
-   nothing; `darkroom audit` refuses it.
+   nothing; `darkroom audit` refuses it. When the claim is about how
+   two rendered things *compare* rather than what either equals —
+   two rows that must not read as the same note, two figures that
+   must agree, a count matching what a list shows — read them off
+   the page with a browser `save` *(drive-scripts 1.13)* and compare
+   them with `assert`:
+   `save = { row_a = "#notes li:nth-child(1) >> attr:data-note" }`,
+   then `that = "{row_a} != {row_b}"`. The reads are `>> text`,
+   `>> attr:<name>` and `>> count`, and the read is always named.
+   Written that way the claim names no value, so the build stays
+   free to distinguish the rows however it likes — and the selectors
+   stay in the exposure, where `audit` and the `.surfaces`
+   cross-check can see them. Do not fetch the page in a `command`
+   step and parse it: that works and hides the claim in a shell
+   fragment. A `>> count` needs a settler beside it, for the reason
+   in rule 4.
 4. **Absence is asserted, and never alone.** `selector_absent` and
    `body_lacks` *(drive-scripts 1.11)* say a thing is not there.
    Neither waits, so a browser step needs an expectation beside them
