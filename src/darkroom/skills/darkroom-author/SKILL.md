@@ -70,7 +70,19 @@ build exposes.
    where it says" witnessed by visibility alone.
 6. **Machine surfaces, never display text.** Expectations match
    `data-*` and ids; typography is the judge's business from
-   screenshots and must never be able to break a gate.
+   screenshots and must never be able to break a gate. A response
+   header is the purest machine surface there is: assert it with
+   `headers` / `headers_contain` on the `http` step *(drive-scripts
+   1.12)* rather than shelling out to `curl -D -` and matching
+   lowercased text, which re-sends the request once per claim and
+   puts a second HTTP client in the exam. The claim belongs on the
+   step that made the request, where `audit` can see it. Headers are
+   an `http` claim only — a command's stdout is not a response and a
+   browser step never captures a navigation's headers — and
+   `authorization`, `cookie`, `set-cookie`, `proxy-authorization` and
+   `x-api-key` are redacted before any assertion sees them, so a
+   cookie's `HttpOnly` is not provable here: assert what the header
+   causes, the request it lets through or the one it does not.
 7. **Production posture by default.** An exposure runs with every
    exam-only bridge off (every `[serve]` bridge at its production value)
    unless the scenario is *about* that bridge. A defect on the

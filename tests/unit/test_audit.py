@@ -220,6 +220,111 @@ class TestAbsenceWithoutSettle:
         assert _absence_without_settle("expiry", script) == []
 
 
+class TestHeaderClaims:
+    """Headers (drive-scripts 1.12) are read off a response envelope, and
+    only an http step has one. Both refusals cost a run to learn at the
+    step; the audit says so before a container boots."""
+
+    def _findings(self, script):
+        from darkroom.audit import _header_findings
+
+        return _header_findings("quote_intake", script)
+
+    def test_a_header_claim_on_a_command_step_is_an_error(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "permission_names_the_storefront",
+                        "kind": "command",
+                        "expect": {"headers": {"access-control-allow-origin": "x"}},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["headers-off-response"]
+        assert "(command)" in findings[0].message
+        assert "['headers']" in findings[0].message
+
+    def test_a_header_claim_on_an_http_step_is_fine(self):
+        assert (
+            self._findings(
+                {
+                    "step": [
+                        {
+                            "name": "permission_names_the_storefront",
+                            "kind": "http",
+                            "expect": {
+                                "headers_contain": {
+                                    "access-control-allow-methods": "POST"
+                                }
+                            },
+                        }
+                    ]
+                }
+            )
+            == []
+        )
+
+    def test_an_http_step_is_the_default_kind(self):
+        """`kind` is omitted far more often than it is written, and a
+        default read as non-http would refuse every real header claim."""
+        assert (
+            self._findings(
+                {
+                    "step": [
+                        {"name": "read", "expect": {"headers": {"etag": '"n-7"'}}}
+                    ]
+                }
+            )
+            == []
+        )
+
+    def test_a_redacted_header_is_named_before_the_run(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "the_session_is_safe",
+                        "kind": "http",
+                        "expect": {"headers_contain": {"Set-Cookie": "HttpOnly"}},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["header-redacted"]
+        assert "'Set-Cookie'" in findings[0].message
+
+    def test_a_redacted_header_is_named_in_a_save_too(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "sign_in",
+                        "kind": "http",
+                        "save_headers": {"session": "set-cookie"},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["header-redacted"]
+
+    def test_save_headers_off_an_http_step_is_an_error(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "dump_them",
+                        "kind": "command",
+                        "save_headers": {"tag": "etag"},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["headers-off-response"]
+        assert "save_headers" in findings[0].message
+
+
 class TestGeometricExpectations:
     """Geometry (drive-scripts 1.9) needs a live page. The engine refuses
     it on an http or command step, which costs a run to learn; the audit

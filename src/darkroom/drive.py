@@ -82,6 +82,7 @@ else:  # pragma: no cover - exercised only on 3.10
 
 from darkroom.adapter import ProjectAdapter
 from darkroom.capture import EvidenceCapture
+from darkroom.producers.http import REDACTED_HEADERS
 from darkroom.pushstub import drive_values as push_drive_values
 from darkroom.pushstub import resolve_options as resolve_push_options
 
@@ -221,7 +222,9 @@ def _placeholders_in(value) -> set[str]:
 
 
 def _saves_of(step: dict) -> set[str]:
-    return set((step.get("save") or {}).keys())
+    return set((step.get("save") or {}).keys()) | set(
+        (step.get("save_headers") or {}).keys()
+    )
 
 
 def _why_this_cannot_run(
@@ -309,6 +312,17 @@ def _evaluate_expect(expect: dict, transcript: dict) -> tuple[str | None, dict]:
             f"{sorted(misapplied)} are geometric expectations and need a live "
             "page: give them to a browser step (goto, click, fill, screenshot)"
         )
+    misplaced = [key for key in HEADER_EXPECTATIONS if key in expect]
+    if misplaced and "response" not in transcript:
+        # a command's stdout is not a response: there is no envelope to
+        # read, and silently finding nothing would fail for the wrong
+        # reason -- as location_contains does on a command step today
+        raise DriveError(
+            f"{sorted(misplaced)} read a response envelope, and an http step "
+            "is the only kind that has one: a command's stdout is not a "
+            "response. Ask the http step that made the request, or match a "
+            "dumped header with body_contains"
+        )
     response = transcript.get("response", transcript)
     status = response.get("status", transcript.get("exit_code"))
     found: dict = {}
@@ -325,6 +339,9 @@ def _evaluate_expect(expect: dict, transcript: dict) -> tuple[str | None, dict]:
                 f"expected exit_code {expect['exit_code']}, got {transcript.get('exit_code')}",
                 found,
             )
+    detail = _evaluate_headers(expect, response.get("headers", {}), found)
+    if detail is not None:
+        return detail, found
     if "body_contains" in expect:
         body = response.get("body", transcript.get("stdout", ""))
         found["body_contains"] = expect["body_contains"] in body
@@ -355,6 +372,57 @@ def _header(headers: dict, name: str) -> str | None:
     for key, value in headers.items():
         if key.lower() == name:
             return value
+    return None
+
+
+def _refuse_redacted(name: str, what: str) -> None:
+    """A redacted header carries a credential, and the transcript holds
+    ``[REDACTED]`` in its place, so a claim about its value would be a
+    claim about the redaction. Refused by name rather than compared, so
+    the failure says what is wrong instead of reporting a mismatch
+    against a placeholder."""
+    if str(name).lower() in REDACTED_HEADERS:
+        raise DriveError(
+            f"'{name}' is redacted in every transcript, so {what}: "
+            "credentials must never develop into evidence. Assert what the "
+            "header causes instead -- the request it lets through, or the "
+            "one it does not"
+        )
+
+
+def _evaluate_headers(expect: dict, headers: dict, found: dict) -> str | None:
+    """Assert response headers, exactly (``headers``) or by substring
+    (``headers_contain``). Names match case-insensitively, which is the
+    only casing rule HTTP guarantees; a list-valued header is usually
+    asked about one element at a time, which is what the substring form
+    is for.
+
+    The witness carries each name's value, so the assertion is a
+    value-witness rather than a green step name -- a judge reading the
+    record sees what the header said, not merely that something was
+    checked."""
+    for key in HEADER_EXPECTATIONS:
+        if key not in expect:
+            continue
+        exact = key == "headers"
+        witness: dict = {}
+        detail: str | None = None
+        for name, wanted in expect[key].items():
+            _refuse_redacted(name, "it cannot be asserted")
+            value = _header(headers, str(name).lower())
+            held = value is not None and (
+                value == wanted if exact else str(wanted) in value
+            )
+            witness[str(name).lower()] = {"value": value, "held": held}
+            if not held and detail is None:
+                detail = (
+                    f"expected header '{name}' to "
+                    + (f"equal '{wanted}'" if exact else f"contain '{wanted}'")
+                    + (f", got {value!r}" if value is not None else ", which is absent")
+                )
+        found[key] = witness
+        if detail is not None:
+            return detail
     return None
 
 
@@ -447,6 +515,18 @@ def _run_http_step(
                 f"step '{step['name']}': cannot save from a non-JSON response"
             ) from None
         ctx.values[var] = str(_dot_path(payload, save_path))
+    # The envelope is addressed by its own table rather than by a `$.`
+    # path: `$.` means the response body everywhere in the engine, and a
+    # path root that sometimes meant the body and sometimes the envelope
+    # would be the one syntax an author cannot read off the page.
+    for var, name in step.get("save_headers", {}).items():
+        _refuse_redacted(name, f"step '{step['name']}' cannot save it")
+        value = _header(transcript["response"]["headers"], str(name).lower())
+        if value is None:
+            raise DriveError(
+                f"step '{step['name']}': the response carries no '{name}' header"
+            )
+        ctx.values[var] = value
     return transcript, detail
 
 
@@ -670,6 +750,13 @@ GEOMETRIC_EXPECTATIONS: tuple[str, ...] = (
     "min_gap",
     "max_lines",
 )
+
+#: Expectations that read the response envelope rather than its body.
+#: Only an http transcript has one: a command's stdout is not a response,
+#: and a browser step records a page rather than the exchange that
+#: delivered it. Header names match case-insensitively, the only casing
+#: rule HTTP guarantees.
+HEADER_EXPECTATIONS: tuple[str, ...] = ("headers", "headers_contain")
 
 #: Expectations that assert something is *not* there. They do not wait:
 #: nothing can be waited for to not happen without picking a duration, and
@@ -1418,6 +1505,14 @@ def _evaluate_browser_expect(
     and navigations triggered by page script land after the click returns.
     Returns (failure detail or None, what was found): the found table is
     the witness, so a settled check is evidence and not merely a gate."""
+    misplaced = [key for key in HEADER_EXPECTATIONS if key in expect]
+    if misplaced:
+        raise DriveError(
+            f"{sorted(misplaced)} read a response envelope, and a browser step "
+            "records the page rather than the exchange that delivered it: a "
+            "navigation's headers are not captured. Ask an http step for the "
+            "same URL"
+        )
     found: dict = {}
     if "status" in expect:
         found["status"] = status

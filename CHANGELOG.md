@@ -62,6 +62,63 @@ author skill's "witness absence with a positive" rule is rewritten: the
 positive is now the settling expectation beside the absence rather than
 a substitute for it.
 
+**An exam can assert a response header.** The engine captured every
+response in full and could assert nothing in the envelope.
+`location_contains` was the only header-aware expectation and it was
+hard-wired to `Location`, and `save` walks the response *body*, so no
+path reached a header either. Every behavior whose decision lives in a
+header was therefore unwitnessable: CORS, `Cache-Control` and `ETag`,
+`WWW-Authenticate`, `Retry-After`, and content negotiation.
+
+`headers = { "name" = "value" }` compares a header exactly and
+`headers_contain = { "name" = "substring" }` asks about part of one,
+which is how a list-valued header is interrogated —
+`Access-Control-Allow-Methods: GET, POST` is answered one element at a
+time. Names match case-insensitively, since that is the only casing rule
+HTTP guarantees and an exam depending on a particular server's
+capitalization would be asserting a property of that server. The witness
+carries each name's value, so the claim is a value-witness rather than a
+green step name. `save_headers = { note_etag = "etag" }` takes a header
+into the namespace a `save` writes to, where interpolation and the
+existing `assert` step already work; it addresses the envelope by name
+rather than by a `$.` path, because `$.` means the response body
+everywhere in the engine and a root that sometimes meant one and
+sometimes the other would be the single piece of syntax an author could
+not read off the page. Both tables sit behind the expectation gate, so a
+step whose `expect` fails extracts no header either.
+
+What the gap cost, measured: a scenario whose whole subject was a CORS
+preflight had only the status code left to gate on, and a preflight's
+status is an implementation detail — Starlette's `CORSMiddleware` answers
+200 and Fetch accepts that exactly as happily as a 204. Pinning 204 sent
+the builder to subclass `CORSMiddleware` for the sole purpose of changing
+the number, and it spent two iterations there, on a gate that said
+nothing about whether a browser would send the request. The working
+alternative was `curl -D -` piped through `tr` in a `command` step: a
+second HTTP client in the exam, the request re-sent once per claim, and
+the claim itself outside the vocabulary `audit` can read.
+
+An envelope claim belongs to `http` and nothing else — a command's
+stdout is not a response, and a browser step records the page rather
+than the exchange that delivered it, so a navigation's headers are never
+captured. Both are refused at the step and reported statically as
+`headers-off-response`. A redacted header can be neither asserted nor
+saved: `authorization`, `cookie`, `set-cookie`, `proxy-authorization`
+and `x-api-key` are replaced with `[REDACTED]` as the transcript is
+written, because transcripts are read by judges, galleries and people
+and a credential must never develop into evidence — so a claim about one
+could only ever be a claim about the redaction, and it is refused by
+name rather than compared, with `header-redacted` reported before a run
+is spent. The consequence stated plainly, because the issue named it as
+the sharpest case: an exam can prove a session works and **cannot**
+prove its cookie is `HttpOnly`. Whether that stays true is a question
+about the redaction list, which no config has ever been able to reach,
+and it is its own decision rather than a detail of this one.
+
+`docs/spec/drive-scripts.md` goes to **1.12**, additively. Its row in
+the spec index said **1.10** while the document itself said 1.11; the
+index is corrected.
+
 **A gate records the content it was cleared on, not only the commit, and
 `status` says which retreat points are still reachable.** A peak names
 the commit that achieved it so there is somewhere to retreat to, and the

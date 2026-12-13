@@ -232,6 +232,119 @@ class TestAbsence:
         assert "selector_absent" not in found
 
 
+class TestHeaderExpectations:
+    """#139 (drive-scripts 1.12): the engine captured every response header
+    and could assert none of them, so a CORS preflight -- whose whole
+    decision is in the headers -- could only be gated on its status code."""
+
+    PREFLIGHT = {
+        "response": {
+            "status": 204,
+            "headers": {
+                "Access-Control-Allow-Origin": "https://relay.example",
+                "Access-Control-Allow-Methods": "GET, POST",
+                "Cache-Control": "max-age=600",
+            },
+            "body": "",
+        }
+    }
+
+    def test_an_exact_header_holds_and_the_value_is_the_witness(self):
+        detail, found = _evaluate_expect(
+            {"headers": {"access-control-allow-origin": "https://relay.example"}},
+            self.PREFLIGHT,
+        )
+        assert detail is None
+        assert found["headers"]["access-control-allow-origin"] == {
+            "value": "https://relay.example",
+            "held": True,
+        }
+
+    def test_a_mismatch_reports_what_the_header_said(self):
+        detail, found = _evaluate_expect(
+            {"headers": {"access-control-allow-origin": "*"}}, self.PREFLIGHT
+        )
+        assert "to equal '*'" in detail
+        assert "https://relay.example" in detail
+        assert found["headers"]["access-control-allow-origin"]["held"] is False
+
+    def test_the_substring_form_asks_about_one_element_of_a_list(self):
+        detail, _ = _evaluate_expect(
+            {"headers_contain": {"access-control-allow-methods": "POST"}},
+            self.PREFLIGHT,
+        )
+        assert detail is None
+
+    def test_an_exact_claim_on_a_list_valued_header_is_not_the_same_claim(self):
+        """Why both forms exist: the exact form compares the whole value."""
+        detail, _ = _evaluate_expect(
+            {"headers": {"access-control-allow-methods": "POST"}}, self.PREFLIGHT
+        )
+        assert detail is not None
+
+    def test_the_name_matches_whatever_the_server_capitalized(self):
+        detail, _ = _evaluate_expect(
+            {"headers_contain": {"CACHE-control": "max-age"}}, self.PREFLIGHT
+        )
+        assert detail is None
+
+    def test_an_absent_header_says_absent_rather_than_mismatched(self):
+        detail, found = _evaluate_expect(
+            {"headers_contain": {"etag": "abc"}}, self.PREFLIGHT
+        )
+        assert "which is absent" in detail
+        assert found["headers_contain"]["etag"] == {"value": None, "held": False}
+
+    def test_every_asked_name_reaches_the_witness_even_after_a_failure(self):
+        detail, found = _evaluate_expect(
+            {
+                "headers": {
+                    "access-control-allow-origin": "*",
+                    "cache-control": "max-age=600",
+                }
+            },
+            self.PREFLIGHT,
+        )
+        assert detail is not None
+        assert set(found["headers"]) == {
+            "access-control-allow-origin",
+            "cache-control",
+        }
+
+    def test_a_redacted_header_is_refused_by_name(self):
+        """The one claim #139 names that this cannot deliver: set-cookie is
+        [REDACTED] in every transcript, so asserting HttpOnly would be
+        asserting something about the redaction."""
+        with pytest.raises(DriveError, match="redacted in every transcript"):
+            _evaluate_expect(
+                {"headers_contain": {"Set-Cookie": "HttpOnly"}}, self.PREFLIGHT
+            )
+
+    def test_a_command_transcript_has_no_envelope_to_read(self):
+        with pytest.raises(DriveError, match="only kind that has one"):
+            _evaluate_expect(
+                {"headers": {"etag": "x"}}, {"exit_code": 0, "stdout": "etag: x"}
+            )
+
+    def test_the_status_is_still_answered_first(self):
+        """A header claim does not displace the status the author wrote
+        down: #139's own cost was a gate pinned to a status code, and the
+        fix must not invert the diagnosis."""
+        detail, _ = _evaluate_expect(
+            {"status": 200, "headers": {"cache-control": "max-age=600"}},
+            self.PREFLIGHT,
+        )
+        assert detail == "expected status 200, got 204"
+
+
+class TestHeadersAreNotABrowserClaim:
+    def test_a_browser_step_is_sent_to_the_http_step(self):
+        with pytest.raises(DriveError, match="navigation's headers are not captured"):
+            _evaluate_browser_expect(
+                {"headers": {"etag": "x"}}, _Page(), 200
+            )
+
+
 class _Ctx:
     def interpolate(self, s):
         return s.replace("{n}", "42")

@@ -151,6 +151,63 @@ def _geometry_findings(scenario: str, script: dict) -> list[AuditFinding]:
     return findings
 
 
+def _header_findings(scenario: str, script: dict) -> list[AuditFinding]:
+    """Header expectations (drive-scripts 1.12) read a response envelope,
+    and only an http step has one. A claim about a redacted header is
+    refused too: the transcript holds ``[REDACTED]`` in its place, so the
+    claim could only ever be about the redaction. The engine refuses both
+    at the step, which costs a run to learn; naming them here costs
+    nothing."""
+    from darkroom.drive import HEADER_EXPECTATIONS
+    from darkroom.producers.http import REDACTED_HEADERS
+
+    findings: list[AuditFinding] = []
+    for step in script.get("step", []):
+        kind = step.get("kind", "http")
+        name = step.get("name", "?")
+        expect = step.get("expect") or {}
+        claimed = [key for key in HEADER_EXPECTATIONS if key in expect]
+        if claimed and kind != "http":
+            findings.append(
+                AuditFinding(
+                    "error",
+                    scenario,
+                    f"step '{name}' ({kind}) expects {sorted(claimed)}, but "
+                    "only an http step records a response envelope — ask the "
+                    "http step that made the request, or match a dumped "
+                    "header with body_contains",
+                    "headers-off-response",
+                )
+            )
+        asked = [str(h) for key in claimed for h in expect[key]]
+        asked += [str(h) for h in (step.get("save_headers") or {}).values()]
+        for header in asked:
+            if header.lower() in REDACTED_HEADERS:
+                findings.append(
+                    AuditFinding(
+                        "error",
+                        scenario,
+                        f"step '{name}' asks about the '{header}' header, which "
+                        "is redacted in every transcript — a claim about it "
+                        "would be a claim about the redaction. Assert what the "
+                        "header causes instead: the request it lets through, "
+                        "or the one it does not",
+                        "header-redacted",
+                    )
+                )
+        if step.get("save_headers") and kind != "http":
+            findings.append(
+                AuditFinding(
+                    "error",
+                    scenario,
+                    f"step '{name}' ({kind}) declares save_headers, but only an "
+                    "http step records a response envelope to take one from",
+                    "headers-off-response",
+                )
+            )
+    return findings
+
+
 @dataclass(frozen=True)
 class Redundancy:
     """One scenario's standing in the redundancy report."""
@@ -407,6 +464,7 @@ def audit(
             continue
         findings.extend(_geometry_findings(scenario, script))
         findings.extend(_absence_without_settle(scenario, script))
+        findings.extend(_header_findings(scenario, script))
     return findings
 
 
