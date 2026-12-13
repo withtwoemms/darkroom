@@ -67,7 +67,10 @@ PAGE = '''<!doctype html>
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _page(self):
-        items = "".join(f"<li>{html.escape(n)}</li>" for n in NOTES)
+        items = "".join(
+            f'<li data-note="n{i}">{html.escape(n)}</li>'
+            for i, n in enumerate(NOTES, 1)
+        )
         body = PAGE.format(items=items).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -243,6 +246,79 @@ class TestBrowserDrive:
         assert not report.ok
         detail = [s.detail for r in report.results for s in r.steps if not s.ok][0]
         assert "settles the page first" in detail
+
+    def test_a_relational_claim_over_two_rendered_rows(self, tenant, monkeypatch):
+        """#176, drive-scripts 1.13: two notes filed with the same text
+        render identical rows, and the claim is that they do not read as
+        the same note. It names no value — the build is free to tell them
+        apart by id, by title, by when they were filed — so it could not
+        be written at all before a browser step could save.
+        """
+        adapter, drives = tenant
+        monkeypatch.delenv("EVIDENCE_MODE", raising=False)
+        monkeypatch.delenv("EVIDENCE_DIR", raising=False)
+        _exposure(drives, "two_notes_do_not_read_as_one").write_text(textwrap.dedent("""
+            scenario = "two_notes_do_not_read_as_one"
+
+            [[step]]
+            name = "open_the_notebook"
+            kind = "goto"
+            url = "{base_url}/"
+            expect = { status = 200, selector_visible = "#note-form" }
+
+            [[step]]
+            name = "write_the_first_note"
+            kind = "fill"
+            fields = { "#note-text" = "pickup times" }
+
+            [[step]]
+            name = "file_the_first_note"
+            kind = "click"
+            selector = "#save"
+            expect = { selector_visible = "#notes li" }
+
+            [[step]]
+            name = "write_the_same_text_again"
+            kind = "fill"
+            fields = { "#note-text" = "pickup times" }
+
+            [[step]]
+            name = "file_the_second_note"
+            kind = "click"
+            selector = "#save"
+            expect = { selector_visible = "#notes li:nth-child(2)" }
+
+            [[step]]
+            name = "read_both_rows"
+            kind = "screenshot"
+            expect = { selector_visible = "#notes li:nth-child(2)" }
+            save = { row_a = "#notes li:nth-child(1) >> attr:data-note", row_b = "#notes li:nth-child(2) >> attr:data-note", listed = "#notes li >> count", shown = "#notes li:nth-child(1) >> text" }
+
+            [[step]]
+            name = "the_rows_do_not_read_as_the_same_note"
+            kind = "assert"
+            that = "{row_a} != {row_b}"
+
+            [[step]]
+            name = "both_notes_are_listed"
+            kind = "assert"
+            that = "{listed} == 2"
+
+            [[step]]
+            name = "the_row_shows_what_was_filed"
+            kind = "assert"
+            that = "{shown} == pickup times"
+        """))
+
+        report = drive(
+            adapter,
+            drives,
+            scenario="two_notes_do_not_read_as_one",
+            containers_mode="off",
+        )
+        assert report.ok, [
+            (s.name, s.detail) for r in report.results for s in r.steps if not s.ok
+        ]
 
     def test_record_captures_screencast(self, tenant, monkeypatch):
         adapter, drives = tenant

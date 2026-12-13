@@ -374,3 +374,97 @@ class TestGeometricExpectations:
         }
         findings = _geometry_findings("unsealed", script)
         assert len(findings) == 1 and findings[0].severity == "error"
+
+
+class TestPageSaves:
+    """A browser `save` (drive-scripts 1.13) addresses a rendered page by
+    selector, an http `save` addresses a JSON body by `$.` path. Each form
+    on the other kind of step is refused at the step, a run late."""
+
+    def _findings(self, script):
+        from darkroom.audit import _page_save_findings
+
+        return _page_save_findings("a_link_to_us_looks_like_us", script)
+
+    def test_a_page_address_on_an_http_step_is_an_error(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "read_the_note",
+                        "kind": "http",
+                        "save": {"row": "[data-row] >> text"},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["page-save-off-browser"]
+        assert "$.field.sub" in findings[0].message
+
+    def test_a_body_path_on_a_browser_step_is_an_error(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "read_the_page",
+                        "kind": "goto",
+                        "url": "{base_url}/notes",
+                        "save": {"row": "$.notes[0].id"},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["page-save-off-browser"]
+        assert "no response body" in findings[0].message
+
+    def test_an_address_naming_no_read_is_an_error(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {"name": "read", "kind": "click", "save": {"row": "[data-row]"}}
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["page-save-malformed"]
+        assert "attr:<name>" in findings[0].message
+
+    def test_an_http_save_is_still_the_common_case(self):
+        assert (
+            self._findings(
+                {"step": [{"name": "file", "save": {"note_id": "$.[0].id"}}]}
+            )
+            == []
+        )
+
+    def test_a_counted_save_with_nothing_to_settle_the_page_is_an_error(self):
+        findings = self._findings(
+            {
+                "step": [
+                    {
+                        "name": "count_the_rows",
+                        "kind": "goto",
+                        "url": "{base_url}/notes",
+                        "save": {"rows": "[data-row] >> count"},
+                    }
+                ]
+            }
+        )
+        assert [f.code for f in findings] == ["count-without-settle"]
+
+    def test_a_counted_save_beside_a_settling_expectation_is_fine(self):
+        assert (
+            self._findings(
+                {
+                    "step": [
+                        {
+                            "name": "count_the_rows",
+                            "kind": "goto",
+                            "url": "{base_url}/notes",
+                            "expect": {"selector_visible": "[data-rows]"},
+                            "save": {"rows": "[data-row] >> count"},
+                        }
+                    ]
+                }
+            )
+            == []
+        )

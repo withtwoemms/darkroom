@@ -208,6 +208,79 @@ def _header_findings(scenario: str, script: dict) -> list[AuditFinding]:
     return findings
 
 
+def _page_save_findings(scenario: str, script: dict) -> list[AuditFinding]:
+    """A ``save`` addressed to the wrong kind of step, or to a page in a
+    way no page answers (drive-scripts 1.13).
+
+    An http ``save`` addresses a JSON body by ``$.`` path; a browser
+    ``save`` addresses a rendered page by selector. Each form on the other
+    kind of step is refused at the step, which costs a run to learn. A
+    counted save is refused too when nothing on the step settles the page
+    first: a count does not wait, and a count of a page that had not
+    rendered is zero, which an assertion compares as happily as any other
+    number.
+    """
+    from darkroom.drive import (
+        BROWSER_STEP_KINDS,
+        SETTLING_EXPECTATIONS,
+        DriveError,
+        page_address,
+    )
+
+    findings: list[AuditFinding] = []
+    for step in script.get("step", []):
+        kind = step.get("kind", "http")
+        name = step.get("name", "?")
+        browser = kind in BROWSER_STEP_KINDS
+        for var, raw in (step.get("save") or {}).items():
+            address = str(raw)
+            if not browser and ">>" in address:
+                findings.append(
+                    AuditFinding(
+                        "error",
+                        scenario,
+                        f"step '{name}' ({kind}) saves {var} from "
+                        f"'{address}', which addresses a rendered page — only "
+                        f"a browser step has one ({', '.join(BROWSER_STEP_KINDS)}). "
+                        "An http step addresses its response body with "
+                        "'$.field.sub'",
+                        "page-save-off-browser",
+                    )
+                )
+                continue
+            if not browser:
+                continue
+            try:
+                _, read, _ = page_address(address)
+            except DriveError as exc:
+                findings.append(
+                    AuditFinding(
+                        "error",
+                        scenario,
+                        f"step '{name}' saves {var}: {exc}",
+                        "page-save-off-browser"
+                        if address.strip().startswith("$.")
+                        else "page-save-malformed",
+                    )
+                )
+                continue
+            if read == "count" and not any(
+                key in (step.get("expect") or {}) for key in SETTLING_EXPECTATIONS
+            ):
+                findings.append(
+                    AuditFinding(
+                        "error",
+                        scenario,
+                        f"step '{name}' counts '{address}' and nothing settles "
+                        "the page first — pair it with a selector_visible on "
+                        "the container, a body_contains, or a url_contains, or "
+                        "the count is of a page that had not rendered",
+                        "count-without-settle",
+                    )
+                )
+    return findings
+
+
 @dataclass(frozen=True)
 class Redundancy:
     """One scenario's standing in the redundancy report."""
@@ -465,6 +538,7 @@ def audit(
         findings.extend(_geometry_findings(scenario, script))
         findings.extend(_absence_without_settle(scenario, script))
         findings.extend(_header_findings(scenario, script))
+        findings.extend(_page_save_findings(scenario, script))
     return findings
 
 

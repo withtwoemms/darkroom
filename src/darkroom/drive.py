@@ -26,7 +26,9 @@ Step kinds:
              wait and need a settling expectation beside them), and the
              geometric invariants (no_page_overflow / within_viewport /
              nothing_clipped / no_overlap / min_gap / max_lines) over
-             its layout
+             its layout, and ``save`` reads a value off the page
+             (``<selector> >> text`` / ``>> attr:<name>`` / ``>> count``)
+             into the namespace an http ``save`` writes
     click    click a selector on the current page
     fill     fill form fields ({selector = value} table)
     screenshot  capture the current page via the screenshot producer
@@ -59,6 +61,13 @@ evidence captured before the check is kept — a failing scenario is still
 judgeable, which is the point. Its expectations are answered before its
 ``save`` extractions, so a refused request reports as the refusal it was
 and not as a path missing from the error body.
+
+What a ``save`` reads follows from the kind of step it sits on, which is
+why both forms keep their own address syntax: an http step has a JSON
+body and addresses it with ``$.``, a browser step has a rendered page and
+addresses it with a selector. Saved values share one namespace whatever
+read them, so the ``assert`` step compares a figure off a page with one
+out of a response without knowing which was which.
 """
 
 from __future__ import annotations
@@ -273,7 +282,14 @@ def _dot_path(payload, path: str):
     """Walk ``$.field.sub`` into a JSON body; a segment may carry array
     indexes, ``$.items[0].id`` or ``$.receipts[-1].who`` (drive-scripts 1.7)."""
     if not path.startswith("$."):
-        raise DriveError(f"save paths use '$.field.sub' form, got '{path}'")
+        page_form = (
+            " -- that addresses a rendered page, which only a browser step has"
+            if ">>" in path
+            else ""
+        )
+        raise DriveError(
+            f"save paths use '$.field.sub' form, got '{path}'{page_form}"
+        )
     current = payload
     for segment in path[2:].split("."):
         match = _PATH_SEGMENT.match(segment)
@@ -776,6 +792,45 @@ SETTLING_EXPECTATIONS: tuple[str, ...] = (
     "selector_visible",
     *GEOMETRIC_EXPECTATIONS,
 )
+
+#: The reads a browser ``save`` can make of what its selector matches.
+PAGE_READS: tuple[str, ...] = ("text", "attr:<name>", "count")
+
+
+def page_address(address: str) -> tuple[str, str, str]:
+    """Split a browser ``save`` address — ``<selector> >> <read>`` — into
+    its selector, its read, and the attribute the read names (empty for
+    ``text`` and ``count``).
+
+    The read is named rather than defaulted to text: an element's text and
+    its ``data-`` attribute are different values that look alike on a
+    rendered page, and a claim that silently read the wrong one of the two
+    would be a gate nobody thinks to doubt. Split from the right, so a
+    chained selector keeps its own ``>>`` and only the last one is read as
+    the read.
+    """
+    if address.strip().startswith("$."):
+        raise DriveError(
+            f"save address '{address}' is a response-body path, and a browser "
+            "step has no response body: address the page as "
+            "'<selector> >> <read>', or ask the http step that fetched it"
+        )
+    selector, separator, read = address.rpartition(">>")
+    selector, read = selector.strip(), read.strip()
+    if not separator or not selector:
+        raise DriveError(
+            f"save address '{address}' names no read: a browser save is "
+            f"'<selector> >> <read>', one of {', '.join(PAGE_READS)}"
+        )
+    if read in ("text", "count"):
+        return selector, read, ""
+    if read.startswith("attr:") and read[len("attr:"):]:
+        return selector, "attr", read[len("attr:"):]
+    raise DriveError(
+        f"save address '{address}' reads '{read}', which is not something a "
+        f"page offers: {', '.join(PAGE_READS)}"
+    )
+
 
 _GEOMETRY_TOLERANCE = 1.0
 
@@ -1606,6 +1661,74 @@ def _check_browser_expect(expect: dict, page, status: int | None) -> str | None:
     return _evaluate_browser_expect(expect, page, status)[0]
 
 
+def _read_page(page, address: str, step_name: str, var: str) -> tuple[str, dict]:
+    """One value off the live page, with the witness behind it: a saved
+    value whose record did not say which selector produced it would be a
+    number in a log with nothing to check it against."""
+    selector, read, attr = page_address(address)
+    label = f"attr:{attr}" if read == "attr" else read
+    locator = page.locator(selector)
+    if read == "count":
+        # count does not wait; the refusal in _save_from_page is what keeps
+        # it from counting a page that had not rendered
+        value = str(locator.count())
+        return value, {"selector": selector, "read": label, "value": value}
+    first = locator.first
+    try:
+        first.wait_for(state="attached", timeout=_EXPECT_WAIT_MS)
+    except Exception:
+        raise DriveError(
+            f"step '{step_name}': nothing matches '{selector}', so there is no "
+            f"value for {{{var}}} to carry"
+        ) from None
+    if read == "text":
+        # whitespace collapsed, not merely trimmed: markup indentation is
+        # not something a reader sees, and two rows from one template that
+        # sit at different nesting depths would otherwise "differ" by the
+        # one thing the claim is not about
+        value = " ".join((first.text_content() or "").split())
+    else:
+        raw = first.get_attribute(attr)
+        if raw is None:
+            raise DriveError(
+                f"step '{step_name}': '{selector}' carries no '{attr}' "
+                f"attribute, so there is no value for {{{var}}} to carry"
+            )
+        value = raw
+    return value, {"selector": selector, "read": label, "value": value}
+
+
+def _save_from_page(step: dict, ctx: Context, page, expect: dict) -> dict:
+    """Place values read off the page into the namespace an http ``save``
+    writes, so the ``assert`` step compares them with no new expectation.
+
+    What this makes writable is the *relational* claim — two rendered
+    things that must differ, or must agree — which names no value, so a
+    build stays free to distinguish them however it likes. Written any
+    other way the claim either prescribes a literal the exposure had to
+    know in advance, or moves into a command step, where audit cannot see
+    it and the witness is a shell fragment.
+    """
+    saved: dict = {}
+    name = step.get("name", "?")
+    for var, raw_address in step.get("save", {}).items():
+        address = ctx.interpolate(str(raw_address))
+        _, read, _ = page_address(address)
+        if read == "count" and not any(key in expect for key in SETTLING_EXPECTATIONS):
+            raise DriveError(
+                f"step '{name}' counts '{address}' and a count does not wait, "
+                "so this step needs an expectation that settles the page "
+                "first — a selector_visible on the container, a "
+                "body_contains, or a url_contains. Without one the count is "
+                "of a page that may not have rendered, and zero is a number "
+                "an assertion compares as happily as any other"
+            )
+        value, witness = _read_page(page, address, name, var)
+        ctx.values[var] = value
+        saved[var] = witness
+    return saved
+
+
 def _run_browser_step(
     step: dict, kind: str, ctx: Context, capture: EvidenceCapture, session
 ) -> str | None:
@@ -1653,6 +1776,14 @@ def _run_browser_step(
         expect = ctx.interpolate_json(step.get("expect", {}))
         detail, found = _evaluate_browser_expect(expect, page, status)
         _log_expect_witness(capture, step.get("name", kind), expect, found, detail)
+        # The #137 ordering, and here it is also what settles the page: a
+        # read taken before the step's own expectations held would be of a
+        # page the author had not yet been told was wrong.
+        if detail is None and step.get("save"):
+            capture.log(
+                f"{step.get('name', kind)}.saved",
+                _save_from_page(step, ctx, page, expect),
+            )
         # after the expectations, so the survey records the page as it
         # settled -- the same page the expectations were measured against
         if _surveys_geometry(kind, getattr(session, "geometry", "screenshot")):

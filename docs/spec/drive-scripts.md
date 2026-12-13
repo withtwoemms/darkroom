@@ -1,6 +1,6 @@
 # Drive Scripts
 
-**Format:** TOML · **Schema version:** 1.12 · **File:** the exposure of a
+**Format:** TOML · **Schema version:** 1.13 · **File:** the exposure of a
 [proof](proofs.md), `proofs/<scenario>/exposure.toml`.
 
 > **The standalone `.drive.toml` file is retired since darkroom 0.21.**
@@ -155,6 +155,11 @@ kind**.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `full_page` | boolean (default false) | capture the full page rather than the viewport |
+
+Every browser step also takes `save` *(1.13)* — a table of var →
+`<selector> >> <read>`, reading a value off the rendered page into the
+same namespace an `http` step's `save` writes to. See [Saving a value off
+the page](#saving-a-value-off-the-page-since-113).
 
 A browser-level failure (timeout, missing selector, navigation
 error) is an ordinary step failure — the scenario stops, its
@@ -603,6 +608,98 @@ Both tables sit behind the expectation gate: a step whose `expect` fails
 extracts nothing, headers included, and a later step that interpolates
 the unsaved value is skipped naming the step that owed it.
 
+### Saving a value off the page *(since 1.13)*
+
+Until 1.13 `save` reached one thing: an `http` step's JSON response
+body. A browser step logged what its `expect` checked but could not
+place a value anywhere, so a claim about what a page actually rendered
+had to know the expected value in advance and spell it into the
+exposure.
+
+That ruled out the **relational** claim, where what matters is how two
+rendered things compare to each other rather than what either of them
+equals. The shape, in the relay example's terms: a page lists one row
+per note, each labelled with the archive it belongs to, and two notes
+filed in the same archive render identical rows. The claim is *the two
+rows do not read as the same note*. It names no value — a build is free
+to distinguish them by title, by token, by when they were filed, and the
+exam must not care which. Siblings the same gap covered: two figures on
+a page that must agree, one timestamp later than another, a count
+matching what a list shows.
+
+```toml
+[[step]]
+name = "read_both_rows"
+kind = "screenshot"
+expect = { selector_visible = "#notes li:nth-child(2)" }
+save = { row_a = "#notes li:nth-child(1) >> attr:data-note", row_b = "#notes li:nth-child(2) >> attr:data-note", listed = "#notes li >> count" }
+
+[[step]]
+name = "the_rows_do_not_read_as_the_same_note"
+kind = "assert"
+that = "{row_a} != {row_b}"
+```
+
+**What a `save` reads follows from the kind of step it sits on.** An
+`http` step has a JSON body and addresses it with `$.`; a browser step
+has a rendered page and addresses it with a selector. Each form on the
+other kind of step is refused, and `darkroom audit` reports it as
+`page-save-off-browser`. The two forms coexist rather than unify
+because a root that meant the body in one place and the page in another
+would be the one piece of syntax an author could not read off the page —
+the same reason `save_headers` *(1.12)* is its own table. The namespace
+they write to **is** shared, which is the point: `assert` compares a
+figure read off a page with one taken out of a response without knowing
+which was which.
+
+| Read | Value |
+|------|-------|
+| `>> text` | the element's text content, whitespace collapsed to single spaces and trimmed — markup indentation is not something a reader sees |
+| `>> attr:<name>` | the named attribute's value, verbatim |
+| `>> count` | how many elements the selector matches |
+
+The read is named rather than defaulted to text: an element's text and
+its `data-` attribute are different values that look alike on a
+rendered page, and a claim that silently read the wrong one of the two
+would be a gate nobody thinks to doubt. An address naming no read, or a
+read a page does not offer, is refused — statically as
+`page-save-malformed`. The selector is split from the right, so a
+chained selector keeps its own `>>` and only the last one is read as the
+read.
+
+A `text` or `attr` read waits for its element (bounded, as the settling
+expectations are) and is refused when none arrives, or when the element
+carries no such attribute. Reading an absent thing as `""` would make a
+comparison against another absent thing hold, which is the vacuous pass
+this whole section exists to avoid.
+
+**A counted save needs something that settles the page.** `>> count`
+does not wait — for the same reason the absence expectations *(1.11)*
+do not — so a browser step that counts and has no settling expectation
+beside it is refused, as an absence-only step is, and reported
+statically as `count-without-settle`. Without one the count is of a page
+that may not have rendered, and zero is a number an assertion compares
+as happily as any other.
+
+The selector a `save` reads is a touched surface, so it participates in
+the `.surfaces` cross-check exactly as a click's does. That is most of
+the reason this belongs in the exposure's own vocabulary: the same claim
+written as a `command` step that fetches the page and parses it works,
+but `audit` cannot see it, the cross-check cannot see the selectors
+inside it, and the witness becomes a transcript whose meaning lives in a
+shell fragment.
+
+Saved values are logged as a `log` item named `<step>.saved`, carrying
+each variable's selector, read, and value — a saved number whose record
+did not say which selector produced it would be a figure in a log with
+nothing to check it against.
+
+What 1.13 does **not** add is any new comparison. `assert` still reads
+`==` and `!=` over strings, which is what a relational claim needs;
+ordering and arithmetic — one timestamp later than another, a total
+equal to the sum of its parts — would be a decision about typed
+comparison, and it is its own.
+
 ### Expectation witnesses *(since 1.4)*
 
 Every step carrying an `expect` table also records what it checked
@@ -679,7 +776,7 @@ browser step kinds and three browser expectation keys; `1.2` added
 the `record` flag; `1.3` added the `[browser]` session table
 (viewport, webauthn), literal-brace escapes, and bounded waiting
 (~5s) on all page-settling browser expectations (`title_contains`,
-`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — `1.11` added the two absence expectations (`body_lacks`, `selector_absent`), which do not wait and are refused on a browser step that has nothing to settle the page; `1.12` added the two header expectations (`headers`, `headers_contain`) and `save_headers`, which read an `http` step's response envelope — case-insensitive by name, refused on any other step kind and on a redacted header; each additive, per the shared
+`url_contains`, `body_contains`, `selector_visible`); `1.4` added the raw `body` field on `http` steps and expectation witnesses (every step with an `expect` logs a `<step>.expect` record of what it checked and found); `1.5` added `follow_redirects` and `session` on `http` steps and the `location_contains` expectation; `1.6` added `prf` on the `[browser]` table; `1.7` added array indexes in `save`/expectation paths; `1.8` added `push` on the `[browser]` table (the Push API stub) and its four `{push.*}` interpolation values; `1.9` added the four geometric expectations on browser steps (`no_page_overflow`, `within_viewport`, `nothing_clipped`, `no_overlap`), opt-in per step; `1.10` added `min_gap` and `max_lines` (the crowding and line-count signals the first four could not give), the documented font-settling rule they all measure under, and the geometry survey — evidence recorded on every surveyed browser step, asserting nothing — with `geometry` on the `[browser]` table to set its reach — `1.11` added the two absence expectations (`body_lacks`, `selector_absent`), which do not wait and are refused on a browser step that has nothing to settle the page; `1.12` added the two header expectations (`headers`, `headers_contain`) and `save_headers`, which read an `http` step's response envelope — case-insensitive by name, refused on any other step kind and on a redacted header; `1.13` added `save` on the four browser step kinds, which reads a value off the rendered page (`>> text`, `>> attr:<name>`, `>> count`) into the namespace an `http` save writes to, making the relational claim writable — refused on a step whose kind does not match the address form, and, for a count, on a step with nothing to settle the page; each additive, per the shared
 policy, so every earlier script remains valid. New step
 kinds, fields, or expectation keys arrive as minor bumps; consumers
 (engines) MUST refuse unknown step kinds loudly rather than skip
@@ -734,6 +831,16 @@ expect = { status = 200, body_contains = "first" }
   be against the placeholder rather than the header, and a saved value
   would carry the credential into every later step that interpolates it
   — and into that step's own evidence, undoing the redaction.
+- Engines MUST refuse a `save` *(1.13)* whose address form does not
+  match its step's kind — a `$.` body path on a browser step, a
+  `<selector> >> <read>` page address on any other — and MUST NOT skip
+  it. A browser `save` MUST name its read rather than default to one,
+  MUST refuse a `text` or `attr` read that matches nothing, and MUST
+  refuse a `count` read on a step with no settling expectation, for the
+  same reason an absence-only step is refused.
+- A browser `save` MUST write to the same value namespace an `http`
+  `save` writes to: what a saved value can be compared against MUST NOT
+  depend on where it was read.
 - Private keys generated by `keygen` MUST NOT be written to evidence,
   logs, or the context's exported values. The push stub's private half
   is the stated exception — it is exported as `{push.private}` so the
