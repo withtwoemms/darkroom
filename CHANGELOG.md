@@ -115,9 +115,10 @@ prove its cookie is `HttpOnly`. Whether that stays true is a question
 about the redaction list, which no config has ever been able to reach,
 and it is its own decision rather than a detail of this one.
 
-`docs/spec/drive-scripts.md` goes to **1.12**, additively. Its row in
-the spec index said **1.10** while the document itself said 1.11; the
-index is corrected.
+`docs/spec/drive-scripts.md` goes to **1.12**, additively. The spec
+index shipped in 0.26 understated it: that row read **1.10** while the
+document itself was at 1.11. The index is corrected, so a version read
+off either place now agrees with the other.
 
 **A browser step can save a value off the page, so a claim can compare
 two rendered things.** `save` reached one thing — an `http` step's JSON
@@ -180,7 +181,11 @@ and arithmetic — one timestamp later than another, a total equal to the
 sum of its parts — are a decision about typed comparison, and that is
 its own.
 
-`docs/spec/drive-scripts.md` goes to **1.13**, additively.
+`docs/spec/drive-scripts.md` goes to **1.13**, additively — the third
+move in this release, after 1.11 for absence and 1.12 for headers. All
+three add keys and relax nothing, and consumers ignore fields they do
+not recognize, so an exposure written against any earlier version runs
+unchanged.
 
 **A gate records the content it was cleared on, not only the commit, and
 `status` says which retreat points are still reachable.** A peak names
