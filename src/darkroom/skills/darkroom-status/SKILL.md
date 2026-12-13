@@ -33,6 +33,12 @@ never fill the gap with something plausible.
    never predict where it will land. A `stopped` campaign is one with
    no recent activity and no convergence — say so and say how long
    ago it last moved; do not call it exhausted unless the engine did.
+   A campaign carrying `gate_supersedes_campaign` had its gate
+   recorded by a later judging, so its trajectory and best are the
+   campaign's own history and the gate is the current state — report
+   the gate as where the scenario stands and the campaign as what it
+   cost, and never read the stale trajectory as a scenario that is
+   failing now.
    The section also carries the suite's own three sides — specs,
    proofs, gates — with what each lacks. Specs ahead of proofs and
    proofs ahead of gates is ordinary unfinished work and reported as

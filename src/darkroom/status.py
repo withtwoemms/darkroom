@@ -304,6 +304,45 @@ def _campaign_state(
     return "stopped", age
 
 
+def _gate_supersedes_campaign(
+    gate: dict | None, campaign: list[dict], state: str
+) -> bool:
+    """Whether this scenario's gate was recorded by something other than
+    the campaign reported beside it, after that campaign last moved.
+
+    The two halves of a convergence row come from two records that
+    nothing reconciles: the campaign's score, trajectory and failing
+    criteria are the loop's own, read from ``state/loop``, while the
+    gate is read from the gates file, which an *on-demand* judging also
+    writes. An on-demand judging deliberately writes its evaluation to
+    ``state/judge`` instead, because it is not a campaign -- so a
+    scenario judged green after its campaign stopped keeps that
+    campaign's last verdict here, and reporting it beside the cleared
+    gate tells an operator every criterion is failing on a scenario
+    that is green.
+
+    Recency alone does not settle it. A converged campaign's gate is
+    recorded moments *after* the iteration that cleared it, by the loop
+    that ran it -- the ordinary case, and the gate is that campaign's
+    own work rather than a later judging's. So convergence is asked
+    first, and nothing is superseded there: a converged row has no
+    stale verdict to hide, because reaching 100 is what ended it.
+
+    Score does not settle it either. The gates file keeps peaks, so a
+    gate recorded later is at least as high as the one before it, and
+    comparing it to the campaign's best would read a campaign that
+    stalled at its own peak as superseded by itself.
+
+    A clock missing from either record answers no, which leaves the row
+    as it was rather than suppressing a verdict on a guess.
+    """
+    if not gate or state == "converged":
+        return False
+    recorded = _parse_at(gate.get("recorded_at"))
+    moved = _parse_at(campaign[-1].get("at")) if campaign else None
+    return recorded is not None and moved is not None and recorded > moved
+
+
 def _latest_evaluation_for(evaluations: list[dict], scenario: str) -> dict | None:
     for entry in reversed(evaluations):
         for s in entry["scenarios"]:
@@ -482,6 +521,8 @@ def assemble_status(
             if latest is not None
             else []
         )
+        gate = gates.get(name)
+        superseded = _gate_supersedes_campaign(gate, campaign, state)
         dials: list[str] = []
         for entry in campaign:
             for dial in entry.get("escalation", []):
@@ -505,8 +546,13 @@ def assemble_status(
                 "blocker_raised": any(e.get("blocker") for e in campaign),
                 "timed_out": timeouts[-1] if timeouts else None,
                 "timeouts": len(timeouts),
-                "failing": failing if state != "converged" else [],
-                "gate": gates.get(name),
+                "failing": [] if state == "converged" or superseded else failing,
+                # kept deliberately: a converged campaign suppresses its
+                # verdict because it has none to hide, and a superseded
+                # one because the verdict is no longer current. Two
+                # reasons, one effect.
+                "gate": gate,
+                "gate_supersedes_campaign": superseded,
                 "campaign_spend_usd": campaign_spend.get(name),
             }
         )
@@ -718,6 +764,12 @@ def dumps_status_markdown(bundle: dict) -> str:
                 detail += f"; dials: {', '.join(s['escalation'])}"
             if s["failing"]:
                 detail += f"; failing: {', '.join(s['failing'])}"
+            if s.get("gate_supersedes_campaign"):
+                recorded = str((s["gate"] or {}).get("recorded_at", ""))[:10]
+                detail += (
+                    f"; gate recorded later ({recorded}), so this campaign's "
+                    "verdict is history"
+                )
             lines.append(detail)
     else:
         lines.append("(nothing has run)")
