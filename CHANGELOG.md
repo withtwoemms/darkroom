@@ -6,6 +6,55 @@ project follows [semantic versioning](https://semver.org/) (pre-1.0: minor
 releases may break API, patch releases never do). The manifest schema is
 versioned independently of the package — see `ROADMAP.md`.
 
+## [Unreleased]
+
+### Fixed
+
+**A cleared gate and a campaign's last verdict are two records, and
+`status` printed both as equals.** A convergence row read every
+criterion as failing beside a gate of 100:
+
+```
+| a_note_reaches_the_relay | stopped | 3 | 0 → 0 → 0 | 0 | 100 |
+- a_note_reaches_the_relay: stopped, last moved 439.6h ago; failing:
+  <every criterion in the rubric, by id>
+```
+
+The scenario was green. It had been judged on demand after its campaign
+stopped, and the gate had stood since. The two halves of the row come
+from two places: the trajectory, the best score and the failing criteria
+are the campaign's, read from the loop's own evaluations, while the gate
+is read from the gates file — which an on-demand judging also writes.
+That judging deliberately writes its evaluation elsewhere, because it is
+not a campaign, so nothing reconciled the two and the louder half was
+the stale one. An operator reading the row could not tell which to
+believe, and the reflex a report like that teaches is to stop believing
+any of it.
+
+The clocks settle it: a gate recorded after its campaign last moved was
+recorded by something other than that campaign, and the campaign's
+verdict is history. Such a row now suppresses the stale list the way a
+converged row already did, carries `gate_supersedes_campaign` in the
+JSON, and says so in the rendering — `gate recorded later (2026-11-30),
+so this campaign's verdict is history`.
+
+Recency alone is not the rule, which is the part worth writing down. A
+converged campaign's gate is recorded moments *after* the iteration that
+cleared it, by the loop that ran it, so a recency test applied without
+asking about convergence first calls every healthy convergence
+superseded. Nor does score decide it: the gates file keeps peaks, so a
+later gate is at least as high as the one before, and comparing it
+against the campaign's best reads a campaign that stalled at its own
+peak as superseded by itself.
+
+The campaign's trajectory, best score and metered figure are left as
+they are. They are honestly that campaign's, the metered column beside
+them is deliberately the campaign's spend rather than the project's, and
+what was wrong was never the numbers — it was a verdict presented as
+current. The `darkroom-status` skill learns to read the mark the same
+way: the gate is where the scenario stands, the campaign is what it
+cost.
+
 ## [0.27.0] - 2026-12-13
 
 ### Added

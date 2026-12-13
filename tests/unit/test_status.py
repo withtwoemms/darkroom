@@ -301,6 +301,82 @@ class TestStates:
         assert [s["scenario"] for s in bundle["scenarios"]] == ["badge"]
 
 
+class TestAGateRecordedAfterTheCampaign:
+    """#188: the campaign's verdict and the gate come from two records
+    that nothing reconciled, so a scenario judged green on demand after
+    its campaign stopped still reported every criterion as failing."""
+
+    def _with_peak(self, adapter, recorded_at):
+        gates = json.loads(json.dumps(GATES))
+        gates["peaks"].append({
+            "scenario": "pending_page", "score": 100.0, "run_id": "r9",
+            "recorded_at": recorded_at, "rubric_version": "1", "commit": "def",
+        })
+        adapter.resolve("evidence-gates.json").write_text(json.dumps(gates))
+
+    def test_a_later_gate_makes_the_last_verdict_history(self, project):
+        adapter, state = project
+        # the campaign last moved at 15:12; this judging came after
+        self._with_peak(adapter, "2026-09-28T16:00:00")
+        bundle = assemble_status(adapter, state, now=NOW)
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        assert by["pending_page"]["gate_supersedes_campaign"] is True
+        assert by["pending_page"]["failing"] == []
+
+    def test_the_campaigns_own_numbers_are_still_its_own(self, project):
+        """Only the verdict is history. The trajectory, the best score and
+        the metered figure are honestly the campaign's, and the metered
+        column beside them is deliberately the campaign's spend."""
+        adapter, state = project
+        self._with_peak(adapter, "2026-09-28T16:00:00")
+        bundle = assemble_status(adapter, state, now=NOW)
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        assert by["pending_page"]["trajectory"] == [40.0, 40.0]
+        assert by["pending_page"]["best"] == 40.0
+        assert by["pending_page"]["state"] == "exhausted"
+
+    def test_an_earlier_gate_supersedes_nothing(self, project):
+        adapter, state = project
+        self._with_peak(adapter, "2026-09-28T15:11:00")
+        bundle = assemble_status(adapter, state, now=NOW)
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        assert by["pending_page"]["gate_supersedes_campaign"] is False
+        assert by["pending_page"]["failing"] == ["clock_is_real"]
+
+    def test_no_gate_supersedes_nothing(self, project):
+        adapter, state = project
+        bundle = assemble_status(adapter, state, now=NOW)
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        assert by["pending_page"]["gate"] is None
+        assert by["pending_page"]["gate_supersedes_campaign"] is False
+        assert by["pending_page"]["failing"] == ["clock_is_real"]
+
+    def test_a_converged_campaign_is_not_superseded_by_its_own_gate(self, project):
+        """The gate of a converged campaign is recorded moments after the
+        iteration that cleared it, by the loop that ran it -- later by the
+        clock, and not a later judging. Recency alone would call every
+        healthy convergence superseded."""
+        adapter, state = project
+        bundle = assemble_status(adapter, state, now=NOW)
+        by = {s["scenario"]: s for s in bundle["scenarios"]}
+        # the gate is at 15:05:30, against a campaign that last moved at 15:05:00
+        assert by["gate_closes"]["state"] == "converged"
+        assert by["gate_closes"]["gate_supersedes_campaign"] is False
+
+    def test_the_report_says_which_record_is_the_news(self, project):
+        adapter, state = project
+        self._with_peak(adapter, "2026-09-28T16:00:00")
+        bundle = assemble_status(adapter, state, now=NOW)
+        report = dumps_status_markdown(bundle)
+        line = next(
+            line for line in report.splitlines()
+            if line.startswith("- pending_page:")
+        )
+        assert "gate recorded later (2026-09-28)" in line
+        assert "verdict is history" in line
+        assert "failing:" not in line
+
+
 class TestTheExamsOwnHistory:
     """A gate is only as reproducible as the exposure that set it, and for
     all of 0.25 nothing looked (#133)."""
