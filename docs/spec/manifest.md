@@ -19,8 +19,18 @@ Written by the **harness** — non-LLM machinery (the drive engine, the
 pytest plugin, the capture API). Agents never author manifests; a
 manifest an agent wrote by hand is fabricated evidence. Builder-side
 processes may read it (it contains no scores), and verification and
-judging consume it. In drive mode the harness runs operator-side, so
-the manifest's integrity does not depend on tenant honesty.
+judging consume it.
+
+In drive mode the harness runs operator-side, but nothing binds the
+judged manifest to it. The file to judge is the newest
+`manifest.json` by modification time under the tenant's own evidence
+directory; manifests are unsigned; and the `exposure_sha256` a
+conforming producer records is written and never read back. A
+tenant-side process that writes a well-formed manifest is therefore
+indistinguishable from the harness that should have written it, and
+the manifest's integrity does rest on tenant honesty as currently
+wired. A manifest proves what was scored, not that it was measured —
+a reader who was not present cannot tell the two apart.
 
 ## Schema
 
