@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from darkroom.contract import load_contract
+from darkroom.environ import scrubbed_environment
 from darkroom.manifest import load_manifest
 from darkroom.verify import VerificationResult, verify
 
@@ -285,7 +286,9 @@ def _cmd_run(args) -> int:
         code = transcript.get("exit_code")
         return code if isinstance(code, int) else 1
 
-    completed = subprocess.run(argv, cwd=adapter.root)
+    completed = subprocess.run(
+        argv, cwd=adapter.root, env=scrubbed_environment()
+    )
     return completed.returncode
 
 

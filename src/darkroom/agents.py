@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
 import sys
 import time
@@ -47,6 +46,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover - exercised only on 3.10
     import tomli as tomllib
 
+from darkroom.environ import scrubbed_environment
 from darkroom.evaluation import ORIGIN_LOOP
 from darkroom.gallery import load_evaluation_lenient
 from darkroom.loop import (
@@ -241,7 +241,7 @@ def _invoke(
         completed = subprocess.run(
             ["/bin/sh", "-c", command],
             cwd=cwd,
-            env=agent_environment(),
+            env=scrubbed_environment(),
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -315,19 +315,6 @@ def _metered_invoke(
         build_record(role, iteration, model, stdout, duration, scenario=scenario),
     )
     return stdout, duration
-
-
-# Operator-only credentials that must never reach an agent subprocess.
-# darkroom itself reads the vault and inlines rubric text into the
-# judge's prompt; neither role needs the token, and a builder holding it
-# could read the exam. The agent CLI's own credential is deliberately
-# NOT on this list: the roles are the operator's agents and authenticate
-# as such — the trust boundary is the exam, not the model.
-SCRUBBED_ENV = ("BAO_TOKEN", "VAULT_TOKEN")
-
-
-def agent_environment() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
 
 
 def _template_for(config: RoleConfig, default: str) -> str:

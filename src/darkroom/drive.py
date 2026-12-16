@@ -91,6 +91,7 @@ else:  # pragma: no cover - exercised only on 3.10
 
 from darkroom.adapter import ProjectAdapter
 from darkroom.capture import EvidenceCapture
+from darkroom.environ import scrubbed_environment
 from darkroom.producers.http import REDACTED_HEADERS
 from darkroom.pushstub import drive_values as push_drive_values
 from darkroom.pushstub import resolve_options as resolve_push_options
@@ -2226,7 +2227,7 @@ class _Server:
         self.command = adapter.command("serve", port=self.port, **substitutions)
         # [serve.env]: the engine sets the served process's environment
         # directly, so a tenant needs no Makefile hop per knob
-        self.env = dict(os.environ)
+        self.env = scrubbed_environment()
         self.env.update(_serve_env(adapter, self.port, substitutions))
         # its own session, so stop() can signal the whole tree: a serve
         # command is usually `make serve` -> `uv run` -> the server, and
@@ -2889,6 +2890,7 @@ def drive(
     if containers and adapter.environment_build:
         built = subprocess.run(
             ["/bin/sh", "-c", adapter.environment_build],
+            env=scrubbed_environment(),
             cwd=adapter.root, capture_output=True, text=True,
         )
         if built.returncode != 0:
