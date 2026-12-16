@@ -396,7 +396,16 @@ def _cmd_audit(args) -> int:
         report = redundancy(vault, drives, backdrops, adapter.spec_files(), only=only)
         print(dumps_redundancy(report), end="")
         return 0
-    findings = audit(vault, drives, backdrops, adapter.spec_files(), only=only)
+    from darkroom.surfaces import exam_machinery
+
+    findings = audit(
+        vault,
+        drives,
+        backdrops,
+        adapter.spec_files(),
+        only=only,
+        machinery=exam_machinery(adapter),
+    )
     from collections import Counter
 
     by_scenario: dict[str, list] = {}
@@ -1033,6 +1042,7 @@ def _cmd_surfaces(args) -> int:
     from darkroom.surfaces import (
         SurfacesError,
         draft_from_exposure,
+        exam_machinery,
         merge_addresses,
         surfaces_path,
     )
@@ -1050,6 +1060,7 @@ def _cmd_surfaces(args) -> int:
     except BackdropError as exc:
         print(f"error: {exc}")
         return 2
+    machinery = exam_machinery(adapter)
     drafted = merged = untouched = 0
     for spec in adapter.spec_files():
         stem = spec.name.split(".", 1)[0]
@@ -1060,14 +1071,14 @@ def _cmd_surfaces(args) -> int:
             continue
         target = surfaces_path(spec)
         if not target.exists():
-            text = draft_from_exposure(script)
+            text = draft_from_exposure(script, machinery)
             if not args.check:
                 target.write_text(text)
             drafted += 1
             print(f"  {target.relative_to(adapter.root)} drafted")
         elif args.merge:
             try:
-                text, added = merge_addresses(target.read_text(), script)
+                text, added = merge_addresses(target.read_text(), script, machinery)
             except SurfacesError as exc:
                 print(f"error [{stem}]: {target.name}: {exc}")
                 continue
