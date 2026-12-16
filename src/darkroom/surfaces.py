@@ -208,13 +208,117 @@ def inventory(surfaces: Surfaces) -> str:
 _SHELL_CONTROL = re.compile(r"\n|<<|\|\||&&|;|\||`|\$\(|\bnohup\b|\bpkill\b|\bkill\b")
 
 
-def _is_command_surface(cmd: str) -> bool:
+# An interpreter is not the program: what it is asked to run is. A venv's
+# own python appears at argv[0] in every exposure that runs a script.
+_INTERPRETERS = frozenset(
+    {"python", "python3", "sh", "bash", "zsh", "node", "ruby", "perl", "uv", "uvx", "pipx"}
+)
+
+
+def _program(cmd: str) -> str | None:
+    """The thing a command actually runs: the first word that is neither
+    an interpreter nor a flag."""
+    for word in cmd.split():
+        stripped = word.strip("\"'")
+        if not stripped or stripped.startswith("-"):
+            continue
+        if Path(stripped).name in _INTERPRETERS:
+            continue
+        return stripped
+    return None
+
+
+@dataclass(frozen=True)
+class ExamMachinery:
+    """The exam's own addresses: the environment's declared services, and
+    the operator's home.
+
+    The audit holds an exposure to what the build published, which is the
+    right check for a product address and the wrong one for the exam's own
+    plumbing -- and a tenant cannot silence it, because the only way to
+    clear the warning is to publish the plumbing as though the product
+    exposed it. Measured on a tenant whose exam declares a collector
+    service, 28 of 94 ``surface-unpublished`` warnings were exam
+    machinery: a reader script in the operator home, and a declared
+    service's own ``/__admin`` control plane. At 30% noise an operator
+    learns to skim the whole code, which is the failure mode the check
+    exists to avoid.
+
+    Neither can be a product surface by construction. A declared
+    service's address is the environment's, handed to the exam as
+    ``{name.host}``. The operator home is outside every tenant path, so
+    the builder cannot read what lives there, let alone publish it.
+
+    The exclusion is applied to what an exposure is read as *touching*,
+    which is the side a tenant cannot otherwise control. A tenant that has
+    already published the exam's control plane still hears about it, as
+    the ``surface-untouched`` note it now is -- published, not a build
+    interface -- rather than silence.
+    """
+
+    services: frozenset[str] = frozenset()
+    home: Path | None = None
+
+    def addresses_a_service(self, url: str) -> bool:
+        """Whether a URL's authority names a declared service."""
+        if not self.services:
+            return False
+        authority = url.split("://", 1)[-1].split("/", 1)[0]
+        return any(
+            f"{{{name}." in authority.lower()
+            for name in self.services
+        )
+
+    def runs_from_the_home(self, cmd: str) -> bool:
+        """Whether the program a command runs lives in the operator home.
+
+        The *program*, not any word: ``<venv>/python <home>/read_journal.py``
+        runs the operator's script, while ``<venv>/python
+        scripts/load.py <home>/fixtures/prod.sqlite`` runs the build's
+        own and is merely handed an operator fixture to read. The first
+        is the operator's, the second is an interface the build exposes.
+        ``~`` is expanded, because that is how an exposure spells the home.
+        """
+        if self.home is None:
+            return False
+        program = _program(cmd)
+        if program is None:
+            return False
+        try:
+            candidate = Path(program).expanduser()
+        except (RuntimeError, ValueError, OSError):
+            return False
+        return candidate == self.home or candidate.is_relative_to(self.home)
+
+
+NO_MACHINERY = ExamMachinery()
+
+
+def exam_machinery(adapter) -> ExamMachinery:
+    """What the exam itself owns, read off the project: the services the
+    adapter declares, and the project's own operator home."""
+    from darkroom.homedir import project_home
+
+    try:
+        home = project_home(adapter.name)
+    except ValueError:
+        home = None
+    return ExamMachinery(
+        services=frozenset(service.name.lower() for service in adapter.services),
+        home=home,
+    )
+
+
+def _is_command_surface(cmd: str, machinery: ExamMachinery = NO_MACHINERY) -> bool:
     """A command surface is the words a caller runs against the build's
     own CLI. A command step that addresses the served app with a host
-    tool (``curl {base_url}/…``) is QA probing a route, and one that is
+    tool (``curl {base_url}/…``) is QA probing a route, one that is
     a shell script — pipes, heredocs, ``nohup``, ``pkill`` — is QA's
-    harness. Neither is something the build exposes."""
+    harness, and one that runs something out of the operator home is the
+    operator's own. None is something the build exposes."""
     if not cmd or "{base_url}" in cmd:
+        return False
+    if machinery.runs_from_the_home(cmd):
         return False
     return _SHELL_CONTROL.search(cmd) is None
 
@@ -229,10 +333,14 @@ def _addressable(url: str) -> bool:
     return _RUNTIME_PATH.match(url) is None
 
 
-def touched_surfaces(script: dict) -> list[Surface]:
+def touched_surfaces(
+    script: dict, machinery: ExamMachinery = NO_MACHINERY
+) -> list[Surface]:
     """Every surface an exposure's own steps address, in step order,
     deduplicated. Steps a backdrop contributed are left out: their
-    surfaces belong to the scenario that owns the backdrop."""
+    surfaces belong to the scenario that owns the backdrop, and steps
+    that address the exam's own machinery name nothing the build
+    publishes (see :class:`ExamMachinery`)."""
     from darkroom.backdrops import BACKDROP_MARK
 
     seen: list[Surface] = []
@@ -245,16 +353,28 @@ def touched_surfaces(script: dict) -> list[Surface]:
         if BACKDROP_MARK in step:
             continue
         kind = step.get("kind", "http")
-        if kind == "http" and step.get("url") and _addressable(step["url"]):
+        if (
+            kind == "http"
+            and step.get("url")
+            and _addressable(step["url"])
+            and not machinery.addresses_a_service(step["url"])
+        ):
             _add(route(step.get("method", "GET"), step["url"]))
-        elif kind == "goto" and step.get("url") and _addressable(step["url"]):
+        elif (
+            kind == "goto"
+            and step.get("url")
+            and _addressable(step["url"])
+            and not machinery.addresses_a_service(step["url"])
+        ):
             _add(page(step["url"]))
         elif kind == "click" and step.get("selector"):
             _add(selector(step["selector"]))
         elif kind == "fill":
             for sel in step.get("fields", {}):
                 _add(selector(sel))
-        elif kind == "command" and _is_command_surface(step.get("cmd", "")):
+        elif kind == "command" and _is_command_surface(
+            step.get("cmd", ""), machinery
+        ):
             _add(command(step["cmd"]))
         expect = step.get("expect", {})
         visible = expect.get("selector_visible")
@@ -413,22 +533,26 @@ def parse_address(text: str) -> Surface:
     return command(text)
 
 
-def touches(script: dict, addresses: list[Surface]) -> bool:
+def touches(
+    script: dict, addresses: list[Surface], machinery: ExamMachinery = NO_MACHINERY
+) -> bool:
     """Whether an exposure's own steps reach any of the addresses, by the
     same rules the audit holds an exposure to its publication with: a
     selector narrowed to a state is the element published, a path with a
     placeholder matches the concrete paths, a command matches by its
     words. Backdrop steps never count."""
-    touched = touched_surfaces(script)
+    touched = touched_surfaces(script, machinery)
     return any(matches(address, t) for address in addresses for t in touched)
 
 
-def cross_check(published: Surfaces, script: dict) -> list[tuple[str, str]]:
+def cross_check(
+    published: Surfaces, script: dict, machinery: ExamMachinery = NO_MACHINERY
+) -> list[tuple[str, str]]:
     """(code, message) pairs: ``surface-unpublished`` for a touched surface
     the build never published, ``surface-untouched`` for a published one no
     step reaches. Files are never cross-checked."""
     findings: list[tuple[str, str]] = []
-    touched = touched_surfaces(script)
+    touched = touched_surfaces(script, machinery)
     checkable = published.of("route", "page", "selector", "command")
     for surface in touched:
         if not any(matches(p, surface) for p in checkable):
@@ -471,18 +595,22 @@ def _section_lines(surfaces_by_section: dict[str, list[str]], notes: list[str]) 
     return "\n".join(lines).rstrip() + "\n"
 
 
-def draft_from_exposure(script: dict) -> str:
+def draft_from_exposure(
+    script: dict, machinery: ExamMachinery = NO_MACHINERY
+) -> str:
     """A ``.surfaces`` drafted from the addresses an exposure touches —
     the baseline for a scenario whose builder has not yet published, so
     the audit holds the exposure to something real. Descriptions are left
     for engineering; the notes say the file is a draft."""
     by_section: dict[str, list[str]] = {}
-    for surface in touched_surfaces(script):
+    for surface in touched_surfaces(script, machinery):
         by_section.setdefault(_SECTION_FOR_KIND[surface.kind], []).append(str(surface))
     return _section_lines(by_section, [DRAFT_NOTE])
 
 
-def merge_addresses(text: str, script: dict) -> tuple[str, list[str]]:
+def merge_addresses(
+    text: str, script: dict, machinery: ExamMachinery = NO_MACHINERY
+) -> tuple[str, list[str]]:
     """The file with every address the exposure touches and the file does
     not yet publish appended to its section (created when absent);
     existing lines are kept verbatim. Returns the new text and the
@@ -490,7 +618,7 @@ def merge_addresses(text: str, script: dict) -> tuple[str, list[str]]:
     published = parse_surfaces(text)
     checkable = published.of("route", "page", "selector", "command")
     missing: dict[str, list[str]] = {}
-    for surface in touched_surfaces(script):
+    for surface in touched_surfaces(script, machinery):
         if not any(matches(p, surface) for p in checkable):
             missing.setdefault(_SECTION_FOR_KIND[surface.kind], []).append(str(surface))
     if not missing:

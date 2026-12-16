@@ -241,6 +241,19 @@ kept verbatim. It is a baseline, not engineering's word: the builder
 describes each surface and prunes what the build does not expose the
 next time it works the scenario.
 
+The exam's own addresses are not the build's and are left out of the
+comparison, and out of what a draft or a `--merge` writes. Two kinds
+qualify, and neither can be a product surface by construction: an
+address whose authority names a declared `[[environment.services]]`
+entry (`{collector.host}` — a service's own control plane exists only
+in an exam), and a command whose *program* lives in the operator home,
+which is outside every tenant path. The program, not any word: a
+build's own script handed an operator fixture to read is still an
+interface the build exposes, and still cross-checks as one. A
+`.surfaces` that already publishes the exam's plumbing is not
+silenced — such a line reads as `surface-untouched`, which is what it
+now is.
+
 ## The adapter's share
 
 Three `darkroom.toml` tables let an exposure carry only what differs
