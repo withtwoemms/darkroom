@@ -33,6 +33,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from darkroom.environ import scrubbed_environment
 from darkroom.evaluation import Evaluation
 from darkroom.gallery import load_evaluation_lenient
 from darkroom.loop import (
@@ -73,6 +74,7 @@ def _run_hook(
             capture_output=True,
             timeout=timeout,
             check=False,
+            env=scrubbed_environment(),
         )
     except subprocess.TimeoutExpired:
         raise AgentTimeout(

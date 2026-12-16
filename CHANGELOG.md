@@ -6,6 +6,46 @@ project follows [semantic versioning](https://semver.org/) (pre-1.0: minor
 releases may break API, patch releases never do). The manifest schema is
 versioned independently of the package — see `ROADMAP.md`.
 
+## [Unreleased]
+
+### Fixed
+
+**The exam inherited the operator's environment, vault token
+included — and `darkroom.toml` is builder-writable.** `SCRUBBED_ENV`
+kept `BAO_TOKEN` and `VAULT_TOKEN` out of the judge and builder
+subprocesses. It did not keep them out of the code those agents write.
+Seven other launches ran code the operator did not author and passed
+no environment at all, so each inherited the operator's shell whole:
+
+- the capture hook (`roles.py`), and the same hook under `preflight`;
+- the served app and the `environment` build (`drive.py`);
+- every command an exposure names (`producers/command.py`);
+- any declared command run by `darkroom run` (`cli.py`);
+- **role hooks (`hooks.py`)** — the configurable path that *replaces*
+  the built-in agent launch, so the one boundary that was scrubbed
+  could be bypassed by configuring a hook.
+
+A builder holding only Read, Write and Edit therefore reached host
+execution with the operator's authority one iteration later, and a
+rubric read made with the operator's own token is indistinguishable
+from the operator's own read in an OpenBao audit log. The vault's
+stated purpose — that a builder cannot read the exam — did not survive
+it.
+
+The scrub now lives in `darkroom.environ` and is applied at every
+launch of code darkroom did not write. It stays a denylist of the
+credentials darkroom itself issues, not an allowlist: a tenant's
+command legitimately needs `PATH`, `HOME` and whatever its own app
+reads, and an allowlist that guessed at those would break every
+project rather than protect it. Darkroom's own fixed-program tooling —
+`git`, `docker`, `lsof`, the agent CLI — still inherits, because it
+needs to.
+
+A guard test walks the engine's own AST and fails on any
+`subprocess.run`/`Popen` that launches a shell, or an argv assembled
+elsewhere, without an explicit environment, so a new launch site
+cannot quietly reopen this.
+
 ## [0.27.1] - 2026-12-13
 
 ### Fixed
