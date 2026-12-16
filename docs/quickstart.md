@@ -325,8 +325,10 @@ exam (proofs, backdrops, loop state). Credentials sort by that rule:
 
   The operator's token is `BAO_TOKEN` in the shell that runs
   `darkroom auto`, nowhere else; the engine strips `BAO_TOKEN` /
-  `VAULT_TOKEN` from every agent subprocess so it can never reach a
-  role by inheritance. A builder that needs the vault gets its own
+  `VAULT_TOKEN` from every subprocess it starts — the agents, the
+  tenant's own capture, `serve` and `environment` commands, and every
+  command an exposure names — so it reaches neither a role nor code
+  the builder wrote, by inheritance. A builder that needs the vault gets its own
   token, handed over explicitly in its invoke template — `invoke =
   "BAO_TOKEN=$BUILDER_BAO_TOKEN claude …"` — which is precisely a
   credential the builder is allowed to hold, because its policy says
@@ -340,6 +342,13 @@ The usual ceiling applies: this protects the exam from a builder that
 follows its instructions and from other users on the machine, not from
 a same-UID process that escapes its sandbox — for that, the OpenBao
 backend's server-side audit is the graduation path.
+
+What the scrub buys is the step before that ceiling. `darkroom.toml`,
+and everything the commands in it invoke, is builder-writable, so a
+builder needed no sandbox escape to reach a same-UID process: code it
+wrote ran as the operator one iteration later. Stripping the token
+from those launches means reaching the exam now costs an escape, which
+is what the ceiling was always meant to describe.
 
 ## Where to go next
 
