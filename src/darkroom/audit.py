@@ -96,11 +96,19 @@ def _drive_scripts(
     return scripts
 
 
-def _surface_findings(scenario: str, script: dict, spec: Path | None) -> list[AuditFinding]:
+def _surface_findings(
+    scenario: str, script: dict, spec: Path | None, machinery=None
+) -> list[AuditFinding]:
     """The build's published surfaces (the ``.surfaces`` beside the spec)
     against the exposure's steps; nothing when the scenario has no spec or
     engineering has published nothing yet."""
-    from darkroom.surfaces import SurfacesError, cross_check, load_surfaces, surfaces_path
+    from darkroom.surfaces import (
+        NO_MACHINERY,
+        SurfacesError,
+        cross_check,
+        load_surfaces,
+        surfaces_path,
+    )
 
     if spec is None:
         return []
@@ -117,7 +125,7 @@ def _surface_findings(scenario: str, script: dict, spec: Path | None) -> list[Au
         return []
     return [
         AuditFinding(SURFACE_SEVERITY[code], scenario, message, code)
-        for code, message in cross_check(published, script)
+        for code, message in cross_check(published, script, machinery or NO_MACHINERY)
     ]
 
 
@@ -458,6 +466,7 @@ def audit(
     backdrops: dict[str, list[dict]] | None = None,
     specs: list[Path] | None = None,
     only: set[str] | None = None,
+    machinery=None,
 ) -> list[AuditFinding]:
     """Cross-check every rubric criterion against its exposure's
     capabilities, and the exposure's steps against the surfaces the build
@@ -526,7 +535,9 @@ def audit(
                             "(expectation outcomes are logged since drive-scripts 1.4)",
                         )
                     )
-        findings.extend(_surface_findings(scenario, script, spec_by_scenario.get(scenario)))
+        findings.extend(
+            _surface_findings(scenario, script, spec_by_scenario.get(scenario), machinery)
+        )
 
     # every exposure, rubric or not: a misapplied expectation is a defect
     # in the exposure, and a scenario whose rubric is not yet sealed still
