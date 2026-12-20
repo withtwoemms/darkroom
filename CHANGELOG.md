@@ -61,6 +61,44 @@ A guard test walks the engine's own AST and fails on any
 elsewhere, without an explicit environment, so a new launch site
 cannot quietly reopen this.
 
+**The audit read the exam's own machinery as a product surface the
+build had failed to publish.** `darkroom audit` compares every address
+an exposure reaches against what the build published in `.surfaces`,
+which is the right check for a product address and the wrong one for
+the exam's plumbing — and a tenant could not silence it, because the
+only way to clear the warning was to publish the plumbing as though the
+product exposed it.
+
+Measured on a tenant whose exam declares a collector service, 28 of its
+94 `surface-unpublished` warnings — 30% — were exam machinery: a reader
+script in the operator home, and a declared service's own `/__admin`
+control plane. The genuine warnings were a minority of the output, and
+an operator learns to skim a code that cries wolf.
+
+Neither can be a product surface by construction. A declared service's
+address is the environment's, handed to the exam as `{name.host}`; the
+operator home is outside every tenant path, where the builder cannot
+read what lives there, let alone publish it. Both are now excluded from
+what an exposure is read as touching — so from the audit, from
+`surfaces --merge`, and from a drafted `.surfaces`, which previously
+wrote the machinery in and left the tenant to prune it by hand.
+
+The command rule names *the program a command runs*, not any word in
+it: `<venv>/python <home>/read_journal.py` runs the operator's script,
+while `<venv>/python scripts/load.py <home>/fixtures/prod.sqlite` runs
+the build's own and is merely handed an operator fixture to read. The
+second is an interface the build exposes and still cross-checks as
+one — an any-word rule turned a published interface into a false note,
+which is how the distinction was found.
+
+A tenant that has already published the exam's control plane is not
+silenced either: it hears the `surface-untouched` note such a line now
+is, rather than nothing.
+
+On the measured tenant the warnings go 28 → 0 with its notes byte for
+byte unchanged. A tenant that declares no services and whose commands
+run from the tenant is unaffected.
+
 ## [0.27.1] - 2026-12-13
 
 ### Fixed
