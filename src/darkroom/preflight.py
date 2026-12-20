@@ -24,6 +24,7 @@ from darkroom.adapter import (
     scenario_key,
 )
 from darkroom.contract import load_contract
+from darkroom.environ import scrubbed_environment
 from darkroom.verify import Finding
 
 
@@ -129,6 +130,7 @@ def _check_capture_runs(
     before = {p.name for p in runs.glob("*") if p.is_dir()}
     completed = subprocess.run(
         ["/bin/sh", "-c", command],
+        env=scrubbed_environment(),
         cwd=adapter.root,
         capture_output=True,
         text=True,

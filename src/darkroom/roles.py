@@ -21,6 +21,7 @@ from pathlib import Path
 
 from darkroom.adapter import ProjectAdapter
 from darkroom.contract import scoped_contract
+from darkroom.environ import scrubbed_environment
 from darkroom.loop import Assessment, LoopContext
 from darkroom.verify import verify
 
@@ -85,6 +86,7 @@ class AdapterAssessor:
             cwd=adapter.root,
             capture_output=True,
             timeout=self.timeout,
+            env=scrubbed_environment(),
         )
         tests_passed = completed.returncode == 0
         output_tail = (

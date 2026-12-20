@@ -14,6 +14,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from darkroom.environ import scrubbed_environment
 from darkroom.model import EvidenceItem
 from darkroom.producer import CaptureContext
 
@@ -40,7 +41,11 @@ class CommandTranscriptProducer:
         timed_out = False
         try:
             proc = subprocess.run(
-                argv_list, cwd=cwd, capture_output=True, timeout=timeout
+                argv_list,
+                cwd=cwd,
+                capture_output=True,
+                timeout=timeout,
+                env=scrubbed_environment(),
             )
             exit_code: int | None = proc.returncode
             stdout_bytes, stderr_bytes = proc.stdout, proc.stderr

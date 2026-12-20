@@ -9,9 +9,11 @@ native version history, and server-side audit devices a compromised
 builder cannot edit. The boundary is OpenBao's own RBAC: the operator's
 token (``BAO_TOKEN`` or ``VAULT_TOKEN`` in the *operator process*
 environment) carries a policy that reads the rubric path, and darkroom
-itself uses it to inline rubric text into judge prompts. Agent
-subprocesses never inherit it — ``agents.SCRUBBED_ENV`` strips those
-names — and a builder that legitimately needs the vault is handed its
+itself uses it to inline rubric text into judge prompts. No
+subprocess darkroom starts inherits it — ``environ.scrubbed_environment``
+strips those names from the agents, from the tenant's own commands, and
+from every command an exposure names — and a builder that legitimately
+needs the vault is handed its
 own token in its invoke template, bound to a policy that denies the
 rubric path.
 
