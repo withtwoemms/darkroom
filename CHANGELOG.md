@@ -6,6 +6,25 @@ project follows [semantic versioning](https://semver.org/) (pre-1.0: minor
 releases may break API, patch releases never do). The manifest schema is
 versioned independently of the package — see `ROADMAP.md`.
 
+## [Unreleased]
+
+### Fixed
+
+**The manifest spec stated an integrity property the engine does not
+provide.** `docs/spec/manifest.md` told a reader that in drive mode
+"the manifest's integrity does not depend on tenant honesty." As
+wired it does: the run to judge is the newest `manifest.json` by
+modification time under the tenant's own evidence directory,
+manifests are unsigned, and the `exposure_sha256` a conforming
+producer records is written and never read back. A tenant-side
+process that writes a well-formed manifest is indistinguishable from
+the harness that should have written it.
+
+The sentence is corrected rather than the behavior, so a reader
+deciding whether to trust a manifest is told what it actually proves:
+what was scored, not that it was measured. Binding the judged
+manifest to the harness that measured it is open work.
+
 ## [0.27.1] - 2026-12-13
 
 ### Fixed
